@@ -2,7 +2,7 @@
 ## Title: |cffffcc72Guild|rDraw
 ## Notes: Guild raffles with shared bundles, public ticket ledgers and in-game draws. /guilddraw
 ## Author: Jvb182
-## Version: 0.2.0
+## Version: 0.3.0
 ## SavedVariablesPerCharacter: GuildDrawDB
 ## IconTexture: Interface\Icons\INV_Misc_Gift_02
 

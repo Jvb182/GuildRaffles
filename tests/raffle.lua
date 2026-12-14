@@ -246,7 +246,7 @@ local before=G.pack(r)
 assert(not G.decode(G.me,before:gsub("~B","~P",1)))
 assert(not G.decode(G.me,"bogus"))
 assert(not G.decode(G.me,before .. "|T"))
-a.Fire("CHAT_MSG_ADDON","GuildDraw3","101:E^"..G.me.."^"..r.id.."^1^0^2","GUILD","Fake-Forever")
+a.Fire("CHAT_MSG_ADDON","GuildDraw4","101:E^"..G.me.."^"..r.id.."^1^0^2","GUILD","Fake-Forever")
 assert(before==G.pack(r))
 print("PASS guild sync, host validation, credits, proxy, replay, overspend, invalid traffic")
 
@@ -479,7 +479,7 @@ print("PASS 200 players across 24 bundles, slow confirmation during a large guil
 visitor.click("Save entry")
 assert(visibleText(visitor,"Waiting for host…"))
 visitor.Advance(19)
-assert(not V.pending and visibleText(visitor,"Save entry") and V.message:find("unconfirmed"))
+assert(not V.pending and visibleText(visitor,"Refresh ledger") and V.message:find("unconfirmed") and not visibleText(visitor,"Save entry"))
 print("PASS disconnected host timeout and retry controls")
 
 -- Two unrelated guilds can use the same display name, and the same player can join both.
@@ -514,7 +514,7 @@ local function inject(m, msg, channel)
 end
 local packets={}
 for _,msg in ipairs(owner.sent) do
-    assert(msg.prefix=="GuildDraw3" and msg.channel=="GUILD" and msg.text:match("^101:"))
+    assert(msg.prefix=="GuildDraw4" and msg.channel=="GUILD" and msg.text:match("^101:"))
     if msg.text:match("^101:S") then
         packets[#packets+1]=msg
         inject(same,msg)
@@ -524,7 +524,7 @@ end
 assert(#packets>1 and #same.G.db.order==1 and #other.G.db.order==0)
 owner.sent={}
 for _,text in ipairs({"202:Q","Q","202:E^"..M.me.."^"..original.id.."^1^5^0"}) do
-    owner.Fire("CHAT_MSG_ADDON","GuildDraw3",text,"GUILD","Test Guest")
+    owner.Fire("CHAT_MSG_ADDON","GuildDraw4",text,"GUILD","Test Guest")
 end
 owner.Fire("CHAT_MSG_ADDON","GuildDraw1","Q","GUILD","Test Guest")
 owner.Advance(4)
@@ -1041,7 +1041,10 @@ do
     assert(r.people["Aster Moon"].donated==12)
     assert(not g.post(r,"Aster Moon",12,0,nil,0,g.aux.mail[1].key))
     h.click("Scan")
-    assert(visibleText(h,"Credited") and not visibleText(h,"Credit"))
+    assert(visibleText(h,"Review • 1 prior") and not visibleText(h,"Credit"))
+    h.click("Review • 1 prior")
+    h.click("Go back")
+    assert(r.people["Aster Moon"].donated==12)
     tool(h,"History & undo")
     confirmAction(h,"Undo credit")
     assert(not next(r.people) and not next(r.imported))
@@ -1252,12 +1255,16 @@ do
     deliver(h,v)
     confirmAction(h,"Transfer to "..b.me)
     deliver(h,v)
-    assert(r.phase=="cancelled" and b.board().handoff==b.me)
+    assert(r.phase=="open" and r.paused and b.board().offer==b.me)
     tool(v,"Accept hosting")
     confirmAction(v,"Accept hosting")
     local copy=b.board()
     assert(copy.inherited and copy.host==b.me and copy.people["Silver Cloud"].bids[1]==10)
-    assert(not visibleText(v,"Add bundle"))
+    assert(copy.awaiting and not b.canOpen(copy) and not visibleText(v,"Add bundle"))
+    deliver(v,h)
+    assert(r.phase=="cancelled" and r.handoff==b.me)
+    deliver(h,v)
+    assert(not copy.awaiting and b.canOpen(copy))
     confirmAction(v,"Open entries")
     deliver(v,h)
     assert(g.db.boards[b.key(copy)].phase=="open")
@@ -1309,7 +1316,7 @@ do
     h.type("donated","40")
     local function credit(host,name)
         local request=table.concat({"C",host,r.id,r.rev,"Red Leaf",15,0},"^")
-        h.Fire("CHAT_MSG_ADDON","GuildDraw3","101:"..request,"GUILD",name)
+        h.Fire("CHAT_MSG_ADDON","GuildDraw4","101:"..request,"GUILD",name)
     end
     credit("Another Host","Bee Hive")
     credit(g.me,"Wrong Officer")
@@ -1355,4 +1362,451 @@ do
     h.click("Show all")
     assert(#h.sent==0)
     print("PASS staged split via bundle tabs, explicit combined review, withdrawal, active filter and private return")
+end
+
+-- Reproduce the ten 0.2.0 workflow regressions with actual UI controls.
+do
+local function decide(m,name) confirmAction(m,name) end
+local function draft()
+    local h=client("Spring Bloom")
+    h.open("new"); h.click("Create draft")
+    h.type("prize","Pet pack"); h.type("contents","Macaw"); h.click("Add bundle")
+    h.type("player","Cliff Pine"); h.type("donated","210"); h.click("Add donation")
+    return h,h.G,h.G.board()
+end
+local function visit(h)
+    local guest=client("Cliff Pine")
+    deliver(h,guest); guest.open("list"); guest.click("Open")
+    return guest
+end
+local function check(desc,condition,detail)
+    assert(condition,desc.." | "..detail)
+    print("PASS "..desc)
+end
+do
+    local h,g,r=draft()
+    h.type("prize","Shirts"); h.type("contents","Shirt"); h.click("Add bundle")
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.type("Cliff Pine:1","20")
+    for _,button in ipairs(v.frames) do
+        if button.caption and button:IsVisible() then
+            local _,_,_,x,y=button:GetPoint()
+            if x==26 and y==-279 then button:Click(); break end
+        end
+    end
+    assert(v.G.index==2)
+    v.click("Save entry")
+    deliver(v,h); deliver(h,v)
+    local n=r.people[v.G.me].bids[1] or 0
+    check("Save on Shirts must not submit an unreviewed edit to Pets",n==0,"Host received "..n.." on Pets")
+end
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.click("All"); v.click("Save entry")
+    tool(h,"Review entries"); h.click("Pause"); deliver(v,h); deliver(h,v)
+    assert(not v.G.pending and not r.people[v.G.me].bids[1])
+    h.click("Resume"); deliver(h,v)
+    local shown
+    for _,field in ipairs(v.frames) do
+        if field:IsVisible() and field.key=="Cliff Pine:1" then shown=field:GetText() end
+    end
+    check("Rejected entry resets to the last confirmed total on Resume",shown=="0","Input shows "..tostring(shown)..", confirmed 0")
+end
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    h.click("Ledger"); h.click("Place entries"); h.click("All"); h.click("Save entry")
+    h.click("Organize"); decide(h,"Lock entries"); h.Advance(5)
+    tool(h,"Draw controls"); decide(h,"Reopen entries")
+    h.click("Organize"); h.type("player","Aster Blue"); h.type("donated","400")
+    h.open("list"); h.click("Open"); h.click("Organize")
+    check("Unfinished donation survives switching boards after reopening",g.form.player=="Aster Blue" and g.form.donated=="400","Units after returning = "..g.form.donated)
+end
+for _,action in ipairs({"Undo credit","Remove donor"}) do
+    local h,g,r=draft()
+    h.type("player","Cloud Rain"); h.type("donated","53")
+    h.click("Ledger")
+    tool(h,action=="Undo credit" and "History & undo" or "Donor tools")
+    decide(h,action)
+    check(action.." preserves an unrelated unfinished donation",g.form.player=="Cloud Rain" and g.form.donated=="53","Units after operation = "..g.form.donated)
+end
+do
+    local h,g,r=draft()
+    h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
+    local n=2
+    h.env.MailFrame={IsShown=function() return true end}
+    h.env.GetInboxNumItems=function() return n end
+    h.env.GetInboxHeaderInfo=function() return nil,nil,"Anise Seed",nil,nil,0,nil,true,nil,false end
+    h.env.GetInboxItem=function(_,i) if i==1 then return "Linen Cloth",2589,nil,20 end end
+    h.click("Mail"); h.click("Scan"); decide(h,"Credit")
+    n=1 -- remove the first, already credited message
+    h.click("Scan")
+    check("An identical remaining stack should be eligible for review",not visibleText(h,"Credited"),"Remaining match marked Credited = "..tostring(visibleText(h,"Credited")))
+end
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    tool(h,"Host & assistant"); h.type("assistant","Cliff Pine"); decide(h,"Assign assistant")
+    local v=visit(h)
+    decide(h,"Transfer to Cliff Pine")
+    check("Prior board stays usable until the assistant accepts",r.phase=="open","Original phase = "..r.phase)
+    deliver(h,v)
+    tool(v,"Accept hosting"); decide(v,"Accept hosting")
+    assert(v.G.board().inherited)
+    decide(v,"Discard draft")
+    v.click("Open"); tool(v,"Accept hosting")
+    local stuck=visibleText(v,"Already accepted. Open your board from Raffles.") and #v.G.db.order==1
+    check("Assistant can recover a discarded handoff draft",not stuck,"Already accepted with no draft = "..tostring(stuck))
+end
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.type(v.G.me..":1","10"); v.click("Save entry")
+    deliver(v,h); deliver(h,v)
+    tool(h,"Review entries")
+    v.type(v.G.me..":1","30"); v.click("Save entry")
+    h.click("Check sync"); deliver(h,v)
+    local delayed
+    for _,msg in ipairs(v.sent) do
+        if msg.text:find(":V^",1,true) then delayed=msg
+        else h.Fire("CHAT_MSG_ADDON",msg.prefix,msg.text,msg.channel,v.G.me) end
+    end
+    assert(delayed and g.peers[v.G.me].state=="pending")
+    decide(h,"Lock entries")
+    h.Fire("CHAT_MSG_ADDON",delayed.prefix,delayed.text,delayed.channel,v.G.me)
+    deliver(h,v)
+    check("Lock should wait for known pending changes",r.phase=="open","Host "..r.phase.." with "..r.people[v.G.me].bids[1].." of 30 requested")
+end
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    h.open("new"); h.type("title","Scheduled"); h.click("Create draft")
+    local nextRaffle=g.board()
+    h.type("prize","Professions"); h.type("contents","Leather"); h.click("Add bundle")
+    h.click("Raffle settings"); h.type("start","1"); h.type("minutes","1"); decide(h,"Set schedule")
+    assert(nextRaffle.startAt)
+    h.AdvanceTime(320)
+    assert(nextRaffle.phase=="draft")
+    g.go(g.key(r),"Organize"); decide(h,"Cancel raffle")
+    h.AdvanceTime(20)
+    check("Blocked raffle should require review after missing its whole window",nextRaffle.phase=="draft","Next board "..nextRaffle.phase.." several minutes late")
+end
+
+
+do
+    local h,g,r=draft()
+    h.type("prize","Material pack"); h.type("contents","Silk"); h.click("Add bundle")
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.type("Cliff Pine:1","20")
+    v.G.ui.showBundle(2)
+    v.click("Save entry")
+    assert(v.G.page=="Tickets" and visibleText(v,"Edited • Pet pack") and not v.G.pending)
+    v.click("Rest")
+    v.click("Confirm all entries")
+    deliver(v,h); deliver(h,v)
+    assert(r.people[v.G.me].bids[1]==42)
+    v.click("Clear"); v.click("Confirm all entries")
+    -- Deliver the pending receipt immediately but hold the actual submission.
+    local delayed
+    for _,m in ipairs(v.sent) do
+        if m.text:find(":V^",1,true) then delayed=m
+        else h.Fire("CHAT_MSG_ADDON",m.prefix,m.text,m.channel,v.G.me) end
+    end
+    v.sent={}
+    assert(delayed and g.isPending(r,v.G.me))
+    tool(h,"Review entries")
+    h.click("Check sync")
+    assert(g.isPending(r,v.G.me))
+    h.click("Pause")
+    assert(not visibleText(h,"Remind players"))
+    h.click("Resume")
+    h.Fire("CHAT_MSG_ADDON",delayed.prefix,delayed.text,delayed.channel,v.G.me)
+    deliver(h,v)
+    assert(not v.G.pending and r.people[v.G.me].bids[1]==42)
+    assert(value(v,"Cliff Pine:1")=="42" and v.G.message:find("not confirmed"))
+    print("PASS hidden edit review, pending receipt survival, stale request across pause and resume")
+end
+
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.click("All"); v.click("Save entry")
+    deliver(v,h); deliver(h,v)
+    h.click("Ledger"); h.click("Edit credit")
+    h.type("donated","200"); h.click("Set totals")
+    assert(visibleText(h,"Adjust entries") and r.people[v.G.me].donated==210)
+    h.click("Adjust entries"); h.type("Cliff Pine:1","40"); h.click("Confirm all entries")
+    h.click("Edit credit"); h.click("Set totals")
+    assert(g.balance(r,v.G.me)==0 and r.people[v.G.me].donated==200)
+    deliver(h,v)
+    assert(v.G.board().people[v.G.me].bids[1]==40)
+    print("PASS guided credit reduction preserves pending correction and host identity")
+end
+
+do
+    local h,g,r=draft()
+    h.open("settings"); h.click("Mail • Off")
+    g.go(g.key(r),"Organize")
+    local size=2
+    h.env.MailFrame={IsShown=function() return true end}
+    h.env.GetInboxNumItems=function() return size end
+    h.env.GetInboxHeaderInfo=function() return nil,nil,"Anise Seed",nil,nil,0,nil,true,nil,false end
+    h.env.GetInboxItem=function(_,slot) if slot==1 then return "Linen Cloth",2589,nil,20 end end
+    h.click("Mail"); h.click("Scan"); decide(h,"Credit")
+    size=1; h.click("Scan")
+    h.click("Review • 1 prior"); h.click("Add separate delivery")
+    size=0; h.click("Confirm")
+    assert(r.people["Anise Seed"].donated==20 and not visibleText(h,"Credit"))
+    size=1; h.click("Scan"); h.click("Review • 1 prior")
+    decide(h,"Add separate delivery")
+    assert(r.people["Anise Seed"].donated==40 and visibleText(h,"Review • 2 prior"))
+    tool(h,"History & undo"); decide(h,"Undo credit")
+    assert(r.people["Anise Seed"].donated==20)
+    h.click("Organize"); h.click("Mail"); h.click("Scan")
+    assert(visibleText(h,"Review • 1 prior"))
+    print("PASS confirmed separate mail delivery, stale inbox protection and undo")
+end
+
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    tool(h,"Host & assistant"); h.type("assistant","Cliff Pine"); decide(h,"Assign assistant")
+    local v=visit(h)
+    decide(h,"Transfer to Cliff Pine")
+    deliver(h,v)
+    tool(v,"Accept hosting"); decide(v,"Accept hosting")
+    local first=v.G.board()
+    assert(first.awaiting and not v.G.activate(first))
+    local ack
+    for _,m in ipairs(v.sent) do if m.text:find(":X^",1,true) then ack=m end end
+    assert(ack)
+    h.Fire("CHAT_MSG_ADDON",ack.prefix,ack.text,ack.channel,"Wrong Player")
+    assert(r.phase=="open" and r.offer)
+    decide(h,"Withdraw offer")
+    deliver(v,h); deliver(h,v)
+    assert(r.phase=="open" and r.paused and not r.offer and first.expired)
+    decide(v,"Discard draft")
+    h.click("Resume")
+    tool(h,"Host & assistant"); decide(h,"Transfer to Cliff Pine")
+    h.Fire("CHAT_MSG_ADDON",ack.prefix,ack.text,ack.channel,v.G.me)
+    assert(r.phase=="open" and r.offer)
+    deliver(h,v)
+    v.click("Open")
+    tool(v,"Accept hosting"); decide(v,"Accept hosting")
+    deliver(v,h)
+    assert(r.phase=="cancelled" and r.handoff==v.G.me)
+    h.Advance(5); h.sent={} -- lose the final snapshot
+    v=client("Cliff Pine",v.env.GuildDrawDB)
+    v.open("list"); v.click("Open"); v.click("Organize")
+    assert(v.G.board().awaiting)
+    v.click("Retry acceptance"); deliver(v,h); deliver(h,v)
+    assert(not v.G.board().awaiting and visibleText(v,"Open entries"))
+    decide(v,"Discard draft")
+    v.click("Open")
+    tool(v,"Accept hosting"); decide(v,"Accept hosting")
+    assert(v.G.board().inherited and v.G.balance(v.G.board(),v.G.me)==42)
+    decide(v,"Open entries")
+    assert(v.G.board().phase=="open" and not g.accepting(r))
+    print("PASS spoofed and stale accepts, withdrawal, lost transfer confirmation, reload, retry and recovery after discard")
+end
+
+
+do
+    local h,g,r=draft()
+    h.type("prize","Herbs"); h.type("contents","Liferoot"); h.click("Add bundle")
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.click("Tickets")
+    v.type("Cliff Pine:1","20"); v.type("Cliff Pine:2","22")
+    v.click("Confirm all entries")
+    deliver(v,h); deliver(h,v)
+    h.click("Organize"); decide(h,"Lock entries"); deliver(h,v)
+    tool(h,"Draw controls")
+    h.click("Draw winner"); h.Advance(13)
+    assert(g.late.index==1 and r.pendingRoll==1)
+    h.click("Next prize"); h.click("Draw winner"); h.click("Draw all")
+    assert(g.late.index==1 and not g.rolling and not g.runningDraw)
+    decide(h,"Reopen entries")
+    assert(r.phase=="locked")
+    h=client("Spring Bloom",h.env.GuildDrawDB); g=h.G
+    h.open("list"); h.click("Open"); h.Advance(4)
+    tool(h,"Draw controls")
+    assert(g.late.index==1 and visibleText(h,"Retry missing roll"))
+    decide(h,"Retry missing roll")
+    assert(g.rolling.index==1)
+    v.Fire("CHAT_MSG_SYSTEM","Wrong Person rolls 14 (1-22)")
+    v.Fire("CHAT_MSG_SYSTEM","Spring Bloom rolls 4 (1-20)")
+    h.Fire("CHAT_MSG_SYSTEM","Spring Bloom rolls 4 (1-20)")
+    assert(r.bundles[1].roll==4 and not r.pendingRoll and not g.late)
+    h.click("Next prize"); h.click("Draw winner")
+    h.Fire("CHAT_MSG_SYSTEM","Spring Bloom rolls 14 (1-22)")
+    deliver(h,v)
+    assert(v.G.board().bundles[1].chatMatch and not v.G.board().bundles[2].chatMatch)
+    assert(v.G.pack(v.G.board())==g.pack(r))
+    v.click("Bundles")
+    assert(visibleText(v,"Winning ticket #4 of 20  •  Matching roll seen in chat"))
+    h.click("Results"); h.click("Mark delivered")
+    deliver(h,v)
+    v.click("Results"); decide(v,"Confirm receipt")
+    local packet
+    for _,m in ipairs(v.sent) do if m.text:find(":D^",1,true) then packet=m end end
+    assert(packet)
+    h.Fire("CHAT_MSG_ADDON",packet.prefix,packet.text,packet.channel,"Other Winner")
+    assert(not r.bundles[1].received)
+    h.click("Delivered • undo"); h.click("Mark delivered")
+    deliver(v,h); deliver(h,v)
+    assert(not r.bundles[1].received)
+    decide(v,"Confirm receipt"); deliver(v,h); deliver(h,v)
+    assert(r.bundles[1].received and v.G.board().bundles[1].received and visibleText(v,"Receipt confirmed"))
+    print("PASS persistent missed roll, explicit retry, and genuine winner receipt tied to correct delivery")
+end
+
+do
+    local h,g,r=draft()
+    for i=1,410 do g.audit(r,"Edited player "..i.." • donation") end
+    tool(h,"Copy report"); h.click("History")
+    assert(g.aux.report:find("Edited player 11 ") and not g.aux.report:find("Edited player 10 "))
+    h.click(">")
+    assert(g.aux.report:find("Edited player"))
+    h.click("Prize list")
+    assert(g.aux.report:find("Macaw") and not g.aux.report:find("Cliff Pine"))
+    h.click("Ledger & results")
+    assert(g.aux.report:find("Cliff Pine"))
+    h.open("list")
+    h.type("raffles","No matches")
+    assert(not visibleText(h,"Open"))
+    h.type("raffles","spring")
+    assert(visibleText(h,"Open"))
+    print("PASS paged audit and prize-only export, search by host")
+end
+
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    local v=visit(h)
+    v.click("All"); v.click("Save entry")
+    v.sent={}
+    v.Advance(19)
+    assert(not v.G.pending and v.G.unverified[g.key(r)])
+    v.click("Refresh ledger")
+    assert(not v.G.pending and v.G.message:find("fresh ledger"))
+    v.click("Tickets")
+    assert(not visibleText(v,"Confirm all entries"))
+    deliver(v,h); deliver(h,v)
+    assert(not v.G.unverified[g.key(r)] and visibleText(v,"Confirm all entries"))
+    assert(value(v,"Cliff Pine:1")=="0")
+    print("PASS offline submission cannot be resent before reconciliation with the host")
+end
+do
+    local h,g,r=draft()
+    decide(h,"Open entries")
+    local v=visit(h)
+    tool(h,"Review entries")
+    decide(h,"Remind players"); h.click("Pause")
+    deliver(h,v)
+    assert(not v.G.message:find("Reminder") and not visibleText(h,"Remind players"))
+    h.click("Resume")
+    deliver(h,v)
+    assert(not v.G.message:find("Reminder"))
+    v.G.prefs.mute=true
+    decide(h,"Remind players")
+    deliver(h,v)
+    assert(not v.G.message:find("Reminder"))
+    v.G.prefs.mute=nil
+    decide(h,"Remind players")
+    deliver(h,v)
+    assert(v.G.message:find("Reminder"))
+    print("PASS paused, resumed and muted reminders cannot prompt unusable bids")
+end
+do
+    local h,g,r=draft()
+    h.click("Raffle settings"); h.type("start","1"); decide(h,"Set schedule")
+    h.AdvanceTime(300)
+    assert(r.phase=="draft" and r.missed and not r.startAt)
+    h.AdvanceTime(600)
+    assert(r.phase=="draft")
+    h.click("Organize")
+    decide(h,"Open entries")
+    assert(r.phase=="open" and not r.missed)
+    print("PASS missed starts stay private until a new explicit opening")
+end
+end
+
+do
+    local h=client("Storm Hill")
+    local g=h.G
+    local r=g.create("Big fair","Linen Cloth",5)
+    for i=1,5 do assert(g.settings(r,r.title,"Cloth "..i,2,i)) end
+    for i=1,24 do
+        local items={}
+        for j=1,12 do items[j]={id=1000000+i*100+j,qty=9999} end
+        assert(g.bundle(r,i,"Prize "..i,1,string.rep("z",220),items))
+    end
+    local names={}
+    for i=1,200 do
+        local n="Guest "..string.char(65+math.floor(i/26),65+i%26).."brook"
+        names[i]=g.identity(n)
+        assert(g.post(r,n,2475,0))
+        for j=1,5 do assert(g.post(r,n,2,0,nil,j)) end
+    end
+    assert(g.activate(r))
+    assert(not g.post(r,names[1],5,0))
+    for i,n in ipairs(names) do
+        local bids={}
+        for j=1,24 do bids[j]=j==24 and 40 or 20 end
+        assert(g.allocate(r,n,bids,0,i%2==0))
+        assert(not g.allocate(r,n,bids,0,false))
+        assert(g.balance(r,n)==0)
+    end
+    local packed=g.pack(r)
+    assert(#packed<=106000 and g.decode(g.me,packed))
+    assert(g.advance(r))
+    for i=24,1,-1 do
+        assert(g.record(r,i,i))
+    end
+    local copy=assert(g.decode(g.me,g.pack(r)))
+    assert(copy.phase=="done" and #copy.bundles==24 and #copy.history==16)
+    for i=1,24 do assert(g.winner(copy,i)==g.winner(r,i)) end
+    print("PASS 200 players, six rates, 288 item rows, 100000 tickets, 24 results and round-trip snapshots")
+end
+
+do
+    local h=client("Nova Sunset")
+    local g=h.G
+    local r=g.create("Persistent fair","Cloth",1)
+    for i=1,8 do assert(g.bundle(r,i,"Prize "..i,2,"Reward")) end
+    assert(g.post(r,"Robin Shade",42,0))
+    assert(g.activate(r))
+    local seed=611
+    local function random(upper)
+        seed=seed*16807%2147483647
+        return seed%(upper+1)
+    end
+    local seq=0
+    for step=1,1200 do
+        local plan,total={},0
+        for i=1,8 do
+            plan[i]=random(10)
+            total=total+plan[i]
+        end
+        local old=r.people["Robin Shade"].bids
+        local ok=g.allocate(r,"Robin Shade",plan,seq,step%2==0)
+        if total<=42 then
+            assert(ok and g.balance(r,"Robin Shade")==42-total)
+            assert(not g.allocate(r,"Robin Shade",plan,seq,false))
+            seq=seq+1
+        else assert(not ok and old==r.people["Robin Shade"].bids) end
+        if step%50==0 then
+            local clone=assert(g.decode(g.me,g.pack(r)))
+            assert(g.balance(clone,"Robin Shade")==g.balance(r,"Robin Shade"))
+        end
+    end
+    assert(seq>300 and #r.history==400)
+    print("PASS 1200 seeded bid plans, overspend rollback, stale replay and history retention")
 end

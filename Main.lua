@@ -63,19 +63,28 @@ end
 function G.remember(r)
     local db, key = G.db, G.key(r)
     if not db.boards[key] then
-        table.insert(db.order, 1, key)
-        if #db.order > 30 then
+        if #db.order >= 30 then
             for i = #db.order, 1, -1 do
                 local old = db.order[i]
-                if old ~= db.hosted and old ~= G.current and db.boards[old].phase~="draft" then
+                local copy=G.inheritedDraft(old)
+                if old ~= db.hosted and old ~= G.current and not (G.pending and G.pending.key==old)
+                    and db.boards[old].phase~="draft"
+                    and not (copy and copy.phase=="draft") then
                     table.remove(db.order, i)
                     db.boards[old], G.seen[old] = nil, nil
+                    G.observed[old],G.unverified[old]=nil,nil
                     break
                 end
             end
         end
+        if #db.order>=30 then
+            G.notice("Storage full. Finish or discard an unused draft to add a board.")
+            return false
+        end
+        table.insert(db.order,1,key)
     end
     db.boards[key] = r
+    return true
 end
 
 function G.board()
@@ -95,7 +104,7 @@ function G.go(key, page)
     G.amounts, G.proxy, G.offsets, G.form, G.confirm = {}, nil, {}, {}, nil
     G.guest,G.sub,G.search,G.aux,G.batchReview=nil,nil,{}, {},nil
     local board=G.board()
-    if board and board.id~="demo" and board.host==G.me and G.editable(board) then
+    if board and board.id~="demo" and board.host==G.me and (board.phase=="open" or board.phase=="draft") then
         G.db.forms=G.db.forms or {}
         G.db.forms[key]=G.db.forms[key] or {}
         G.form=G.db.forms[key]
@@ -118,7 +127,7 @@ function G.changed(r, info)
     end
     if r.id ~= "demo" and r.phase ~= "draft" then
         G.publish(r)
-        if G.db.forms and not G.editable(r) then G.db.forms[G.key(r)]=nil end
+        if G.db.forms and r.phase~="open" then G.db.forms[G.key(r)]=nil end
     end
     if info then G.notice(info) end
     if G.current == G.key(r) or r.id == "demo" or not G.current then G.render() end
@@ -142,7 +151,8 @@ function G.create(title, unit, rate)
     until not G.db.boards[G.me..":"..id]
     local r, err = G.new(title, unit, rate, id)
     if not r then return G.notice(err) end
-    G.remember(r)
+    G.activeOnly=nil
+    if not G.remember(r) then return end
     if not existing or existing.phase=="done" or existing.phase=="cancelled" then G.db.hosted=G.key(r) end
     G.go(G.key(r), "Organize")
     return r
@@ -178,6 +188,12 @@ local function changeGuild()
     G.seen, G.pending, G.rolling = {}, nil, nil
     if G.current ~= "demo" then G.go(nil,"Bundles") end
     local hosted = G.db.boards[G.db.hosted]
+    if hosted and hosted.phase=="locked" and hosted.pendingRoll then
+        local i=hosted.pendingRoll
+        if hosted.bundles[i] and not hosted.bundles[i].roll then
+            G.late={board=hosted,index=i,total=select(2,G.entries(hosted,i))}
+        else hosted.pendingRoll=nil end
+    end
     if hosted and hosted.phase ~= "draft" then G.publish() end
 end
 
@@ -203,7 +219,8 @@ end
 function G.applyRoll(r, index, value, manual)
     local ok, err = G.record(r, index, value)
     if not ok then return G.notice(err) end
-    G.late=nil
+    if G.late and G.late.board==r then G.late=nil end
+    r.pendingRoll=nil
     r.bundles[index].manual=manual or nil
     local name = G.short(G.winner(r, index))
     G.audit(r,(manual and "Manual" or (r.id=="demo" and "Practice" or "Draw")).." #"..index.." • "..name.." • ticket "..value)
@@ -212,6 +229,7 @@ function G.applyRoll(r, index, value, manual)
 end
 
 function G.draw(r, index)
+    if r.pendingRoll then return G.notice("Resolve prize #"..r.pendingRoll.." in Draw controls before another roll.") end
     if G.rolling or r.host ~= G.me or r.phase ~= "locked" or r.bundles[index].roll then return end
     local _, total = G.entries(r, index)
     if total == 0 then return G.notice("No entries in this bundle.") end
@@ -220,25 +238,48 @@ function G.draw(r, index)
     if not G.sharedLock[r] then return G.notice("Sharing the locked ledger. Try the draw again after sync.") end
     if total == 1 then return G.applyRoll(r, index, 1) end
     local pending = { board = r, index = index, total = total }
+    r.pendingRoll=index
     G.rolling = pending
     G.notice("Waiting for your WoW roll from 1 to " .. total .. "…")
     C_Timer.After(12, function()
         if G.rolling == pending then
             G.rolling,G.runningDraw,G.late = nil,nil,pending
-            G.notice("No matching system roll received. Check system chat before retrying.")
+            G.notice("No matching roll. Check chat, then use Results > Draw controls for prize #"..index..".")
             G.render()
         end
     end)
-    G.late=nil
     RandomRoll(1, total)
+end
+
+function G.retryRoll(req)
+    local r=req.board
+    if req~=G.late or G.rolling or r.pendingRoll~=req.index or G.board()~=r or r.phase~="locked" then return end
+    if not G.guild() or not G.sharedLock[r] or G.db.boards[G.db.hosted]~=r then return G.notice("Wait for the locked ledger to sync.") end
+    G.audit(r,"Retry after missing system roll • prize #"..req.index)
+    G.late,r.pendingRoll,G.aux.manual=nil,nil,nil
+    G.changed(r)
+    G.draw(r,req.index)
 end
 
 local function systemRoll(text)
     local request = G.rolling
-    if not request or not text or (issecretvalue and issecretvalue(text)) then return end
-    if not G.guild() or G.db.boards[G.db.hosted] ~= request.board then return end
-    local roller, value, low, high = G.parseRoll(RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)", text)
-    if G.identity(roller) == G.me and low == 1 and high == request.total then
+    if not text or (issecretvalue and issecretvalue(text)) then return end
+    if not G.guild() then return end
+    local watched=G.board()
+    if not request and not (watched and watched.phase=="locked" and watched.host~=G.me and G.visible()) then return end
+    local roller,value,low,high=G.parseRoll(RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)",text)
+    local name=G.identity(roller)
+    if low~=1 or not value or not high or value<1 or value>high then return end
+    -- Keep just the numbers, locally, for a visible locked ledger. They are
+    -- corroborating information, never an alternate source of official results.
+    if watched and watched.phase=="locked" and watched.host==name and name~=G.me and G.visible() then
+        local key=G.key(watched)
+        local list=G.observed[key] or {}
+        G.observed[key]=list
+        list[#list+1]={value=value,total=high,time=GetTime()}
+        if #list>24 then table.remove(list,1) end
+    end
+    if request and G.db.boards[G.db.hosted]==request.board and name==G.me and high==request.total then
         G.rolling = nil
         G.applyRoll(request.board, request.index, value)
     end
