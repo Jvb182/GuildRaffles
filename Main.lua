@@ -201,10 +201,10 @@ local function command(input)
     if cmd == "demo" then G.demoStart()
     elseif cmd == "new" then G.go(nil, "Create")
     elseif cmd == "list" then G.go(nil)
-    elseif not G.current then G.go(nil)
+    elseif not G.current and G.page ~= "Create" then G.go(nil)
     else
         G.render()
-        if G.guild() and G.current ~= "demo" then G.discover() end
+        if G.current and G.current ~= "demo" and G.guild() then G.discover() end
     end
 end
 
@@ -240,6 +240,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         self:RegisterEvent("CLUB_REMOVED")
         SLASH_GUILDDRAW1, SLASH_GUILDDRAW2 = "/guilddraw", "/gdraw"
         SlashCmdList.GUILDDRAW = command
+        G.setupMinimap(command)
     elseif event == "CHAT_MSG_ADDON" then G.receive(...)
     elseif event == "CHAT_MSG_SYSTEM" then systemRoll(...)
     elseif event == "ITEM_DATA_LOAD_RESULT" then G.itemLoaded(...)

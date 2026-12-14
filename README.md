@@ -1,6 +1,16 @@
 # GuildDraw
 
-One WoW Forever addon for the raffle host and the guild. Extract the ZIP into `World of Warcraft/_forever_/Interface/AddOns` so the file path ends in `GuildDraw/GuildDraw.toc`. Start WoW and type `/guilddraw` or `/gdraw`.
+One WoW Forever addon for the raffle host and the guild. Extract the ZIP into `World of Warcraft/_forever_/Interface/AddOns` so the file path ends in `GuildDraw/GuildDraw.toc`. Start WoW and look for the purple gift on your minimap.
+
+## Place your tickets
+
+1. **Right-click the gift** for the raffle list. Find your host's raffle marked **Entries open** and click **Open**. If it isn't listed, click **Refresh** while the host is online.
+2. Check **tickets left** in the upper right. The host records donations manually. If your balance looks wrong, check your name in **Ledger** with the host.
+3. In **Bundles**, choose a prize on the left. Click **All items** to see the full contents, then **Back to entries**. You can see who else entered and their chances.
+4. Enter the total tickets you want on that bundle and click **Save entry**. Wait for **Entry confirmed**. For example, with 42 tickets, save 20 on Pets, then choose Professions, click **All** and save the remaining 22.
+5. Until the host locks entries, you can change your total and save again. **Clear** followed by **Save entry** withdraws your tickets from that bundle. Edits replace your previous total.
+
+**Left-click** the gift to close or resume GuildDraw. Hover for your current board and ticket balance. Drag the gift along the minimap edge to reposition it for this character. If your UI hides minimap buttons, use `/guilddraw list` or `/gdraw`.
 
 ## Try a draw in private
 

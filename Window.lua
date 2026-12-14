@@ -836,3 +836,85 @@ function G.show()
     win:SetScale(math.min(1,(UIParent:GetWidth()-24)/W,(UIParent:GetHeight()-24)/H))
     win:Show()
 end
+
+function G.setupMinimap(open)
+    if not Minimap or G.minimapButton then return end
+    -- Character preferences stay separate from the guild ledgers in slot 2.
+    GuildDrawDB[1] = GuildDrawDB[1] or {}
+    local settings = GuildDrawDB[1]
+    local button = CreateFrame("Button","GuildDrawMinimapButton",Minimap)
+    G.minimapButton = button
+    button:SetSize(31,31)
+    button:SetFrameLevel(Minimap:GetFrameLevel()+8)
+    button:RegisterForClicks("LeftButtonUp","RightButtonUp")
+    button:RegisterForDrag("LeftButton")
+    button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    local gift = button:CreateTexture(nil,"ARTWORK")
+    gift:SetSize(20,20)
+    gift:SetPoint("CENTER",0,1)
+    gift:SetTexture("Interface\\Icons\\INV_Misc_Gift_02")
+    local rim = button:CreateTexture(nil,"OVERLAY")
+    rim:SetSize(53,53)
+    rim:SetPoint("TOPLEFT",0,0)
+    rim:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+    local function place()
+        local angle = tonumber(settings.angle) or math.rad(240)
+        local x,y = math.cos(angle),math.sin(angle)
+        if GetMinimapShape and GetMinimapShape()=="SQUARE" then
+            local edge = math.max(math.abs(x),math.abs(y))
+            x,y = x/edge,y/edge
+        end
+        button:ClearAllPoints()
+        button:SetPoint("CENTER",Minimap,"CENTER",x*(Minimap:GetWidth()/2+5),y*(Minimap:GetHeight()/2+5))
+    end
+    local function drag()
+        local x,y = Minimap:GetCenter()
+        if not x or not y then return end
+        local cx,cy = GetCursorPosition()
+        local scale = Minimap:GetEffectiveScale()
+        settings.angle = math.atan2(cy/scale-y,cx/scale-x)
+        place()
+    end
+    local function stop(self) self:SetScript("OnUpdate",nil) end
+    button:SetScript("OnDragStart",function(self)
+        GameTooltip:Hide()
+        self:SetScript("OnUpdate",drag)
+    end)
+    button:SetScript("OnDragStop",stop)
+    button:SetScript("OnHide",stop)
+    button:SetScript("OnEnter",function(self)
+        if self:GetScript("OnUpdate") then return end
+        GameTooltip:SetOwner(self,"ANCHOR_LEFT")
+        GameTooltip:SetText("GuildDraw",rgb(gold))
+        local r = G.board()
+        if r and (r.id=="demo" or G.guild()) then
+            GameTooltip:AddLine((r.id=="demo" and "Practice  /  " or "")..r.title,rgb(white))
+            if r.phase=="open" then
+                local left,_,placed = G.balance(r,G.me)
+                GameTooltip:AddLine(left.." tickets left  /  "..placed.." placed",rgb(mint))
+            else GameTooltip:AddLine(G.phases[r.phase],rgb(mint)) end
+        end
+        GameTooltip:AddLine("Left-click to open or close GuildDraw",rgb(white))
+        GameTooltip:AddLine("Right-click for the raffle list",rgb(white))
+        GameTooltip:AddLine("Drag to move around the minimap",rgb(muted))
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    button:SetScript("OnClick",function(_,mouse)
+        GameTooltip:Hide()
+        if mouse=="RightButton" then
+            local r = G.board()
+            if G.page=="Create" or (r and unfinished(r)) then
+                G.show()
+                G.render()
+                if G.page=="Create" then G.notice("Choose Raffles to leave this form.") end
+                return
+            end
+            open("list")
+        elseif G.visible() then win:Hide()
+        else open("") end
+    end)
+    Minimap:HookScript("OnSizeChanged",place)
+    place()
+end
