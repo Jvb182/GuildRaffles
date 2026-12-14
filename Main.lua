@@ -1,0 +1,198 @@
+local _, G = ...
+G.seen = {}
+G.page = "Bundles"
+G.index = 1
+G.amounts = {}
+
+local function guildName()
+    if IsInGuild() then return GetGuildInfo("player") end
+end
+
+function G.guild()
+    return G.db and G.guildName and G.guildName == guildName()
+end
+
+function G.key(r)
+    return r.host .. ":" .. r.id
+end
+
+function G.remember(r)
+    local db, key = G.db, G.key(r)
+    if not db.boards[key] then
+        table.insert(db.order, 1, key)
+        if #db.order > 30 then
+            for i = #db.order, 1, -1 do
+                local old = db.order[i]
+                if old ~= db.hosted and old ~= G.current then
+                    table.remove(db.order, i)
+                    db.boards[old], G.seen[old] = nil, nil
+                    break
+                end
+            end
+        end
+    end
+    db.boards[key] = r
+end
+
+function G.board()
+    if G.current == "demo" then return G.demo end
+    return G.db.boards[G.current]
+end
+
+function G.notice(text)
+    G.message = text
+    if G.footer then G.footer:SetText(text) end
+end
+
+function G.go(key, page)
+    G.current, G.page, G.index = key, page or "Bundles", 1
+    G.inspect, G.person = nil,nil
+    G.amounts, G.proxy, G.offsets, G.form, G.confirm = {}, nil, {}, {}, nil
+    G.notice("")
+    G.render()
+    if G.visible() and (not key and not page or (key ~= "demo" and G.board() and G.board().host ~= G.me)) then
+        if G.guild() then G.discover() end
+    end
+end
+
+function G.changed(r, info)
+    r.rev = r.rev + 1
+    if r.id ~= "demo" and r.phase ~= "draft" then G.publish() end
+    if info then G.notice(info) end
+    if G.current == G.key(r) or r.id == "demo" or not G.current then G.render() end
+end
+
+function G.create(title, unit, rate)
+    if not G.guild() then return G.notice("Join a guild first, or try the local demo.") end
+    local existing = G.db.boards[G.db.hosted]
+    if existing and existing.phase ~= "done" and existing.phase ~= "cancelled" then
+        return G.notice("Finish your current raffle first. You can resume it from Raffles.")
+    end
+    local id = tostring(GetServerTime()) .. string.format("%04d", math.random(0,9999))
+    local r, err = G.new(title, unit, rate, id)
+    if not r then return G.notice(err) end
+    G.remember(r)
+    G.db.hosted = G.key(r)
+    G.go(G.db.hosted, "Organize")
+end
+
+function G.demoStart()
+    G.demo = G.demoBoard()
+    G.go("demo")
+end
+
+local function changeGuild()
+    local name = guildName()
+    if G.db and name == G.guildName then return end
+    local key = name or ""
+    GuildDrawDB[key] = GuildDrawDB[key] or { boards = {}, order = {} }
+    G.db, G.guildName = GuildDrawDB[key], name
+    G.seen, G.pending, G.rolling = {}, nil, nil
+    if G.current ~= "demo" then G.go(nil) end
+    local hosted = G.db.boards[G.db.hosted]
+    if hosted and hosted.phase ~= "draft" then G.publish() end
+end
+
+-- Turn Blizzard's localized roll format into a matcher. Indexed placeholders can
+-- reorder the name, result and range in non-English clients.
+function G.parseRoll(format, text)
+    local captures, pattern, cursor = {}, "^", 1
+    local function literal(s) return (s:gsub("(%W)", "%%%1")) end
+    while true do
+        local a, b, position, spec = format:find("%%(%d*)%$?([sd])", cursor)
+        if not a then break end
+        captures[#captures+1] = tonumber(position) or #captures+1
+        pattern = pattern .. literal(format:sub(cursor,a-1)) .. (spec == "s" and "(.+)" or "(%d+)")
+        cursor = b + 1
+    end
+    if #captures ~= 4 then return end
+    local result = { text:match(pattern .. literal(format:sub(cursor)) .. "$") }
+    local values = {}
+    for i, value in ipairs(result) do values[captures[i]] = value end
+    return values[1], tonumber(values[2]), tonumber(values[3]), tonumber(values[4])
+end
+
+local function applyRoll(r, index, value)
+    local ok, err = G.record(r, index, value)
+    if not ok then return G.notice(err) end
+    local name = G.short(G.winner(r, index))
+    G.changed(r, name .. " won " .. r.bundles[index].title .. " with ticket #" .. value .. ".")
+end
+
+function G.draw(r, index)
+    if G.rolling or r.host ~= G.me or r.phase ~= "locked" or r.bundles[index].roll then return end
+    local _, total = G.entries(r, index)
+    if total == 0 then return G.notice("No entries in this bundle.") end
+    if r.id == "demo" then return applyRoll(r, index, math.random(1, total)) end
+    if not G.guild() or G.db.hosted ~= G.key(r) then return G.notice("Reconnect to your guild first.") end
+    if not G.sharedLock[r] then return G.notice("Sharing the locked ledger. Try the draw again after sync.") end
+    if total == 1 then return applyRoll(r, index, 1) end
+    local pending = { board = r, index = index, total = total }
+    G.rolling = pending
+    G.notice("Waiting for your WoW roll from 1 to " .. total .. "…")
+    C_Timer.After(12, function()
+        if G.rolling == pending then
+            G.rolling = nil
+            G.notice("No matching system roll received. Check system chat before retrying.")
+            G.render()
+        end
+    end)
+    RandomRoll(1, total)
+end
+
+local function systemRoll(text)
+    local request = G.rolling
+    if not request or not text or (issecretvalue and issecretvalue(text)) then return end
+    local roller, value, low, high = G.parseRoll(RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)", text)
+    if G.identity(roller) == G.me and low == 1 and high == request.total then
+        G.rolling = nil
+        applyRoll(request.board, request.index, value)
+    end
+end
+
+local function command(input)
+    local cmd = G.clean(input):lower()
+    G.show()
+    if cmd == "demo" then G.demoStart()
+    elseif cmd == "new" then G.go(nil, "Create")
+    elseif cmd == "list" then G.go(nil)
+    elseif not G.current then G.go(nil)
+    else
+        G.render()
+        if G.guild() and G.current ~= "demo" then G.discover() end
+    end
+end
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("PLAYER_LOGIN")
+frame:SetScript("OnEvent", function(self, event, ...)
+    if event == "PLAYER_LOGIN" then
+        G.realm = GetNormalizedRealmName() or (GetRealmName() or ""):gsub("%s","")
+        local unitName = UnitNameUnmodified or UnitName
+        local first, last = unitName("player")
+        G.regional = RegionalUniqueNamesEnabled and RegionalUniqueNamesEnabled() or false
+        if not first or (G.regional and not last and not first:find(" ")) then first,last = UnitName("player") end
+        if not RegionalUniqueNamesEnabled and last and last ~= "" then G.regional = true end
+        if G.regional and last and last~="" and not first:find(" ") then first = first .. " " .. last end
+        G.me = G.identity(first)
+        if not G.me then
+            SlashCmdList.GUILDDRAW = function() print("GuildDraw could not read your full character name. Try /reload.") end
+            SLASH_GUILDDRAW1, SLASH_GUILDDRAW2 = "/guilddraw", "/gdraw"
+            return
+        end
+        GuildDrawDB = GuildDrawDB or {}
+        G.offsets, G.form = {}, {}
+        changeGuild()
+        G.networkStart()
+        self:RegisterEvent("CHAT_MSG_ADDON")
+        self:RegisterEvent("CHAT_MSG_SYSTEM")
+        self:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+        self:RegisterEvent("PLAYER_GUILD_UPDATE")
+        self:RegisterEvent("PLAYER_ENTERING_WORLD")
+        SLASH_GUILDDRAW1, SLASH_GUILDDRAW2 = "/guilddraw", "/gdraw"
+        SlashCmdList.GUILDDRAW = command
+    elseif event == "CHAT_MSG_ADDON" then G.receive(...)
+    elseif event == "CHAT_MSG_SYSTEM" then systemRoll(...)
+    elseif event == "ITEM_DATA_LOAD_RESULT" then G.itemLoaded(...)
+    else changeGuild() end
+end)
