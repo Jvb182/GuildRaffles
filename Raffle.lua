@@ -46,7 +46,7 @@ function G.ledgerName(raw)
     if first and #first<=48 and first:find("[%a\128-\255]") then return titleCase(first) end
 end
 
-local function matchDonor(r, first)
+function G.matchDonor(r, first)
     local match, ambiguous
     local function check(full)
         if full and full:match("^(%S+) ") == first then
@@ -88,7 +88,7 @@ end
 function G.balance(r, name)
     local person = r.people[name]
     if not person then return 0, 0, 0 end
-    local earned = floor(person.donated / r.rate) + person.extra
+    local earned = floor(person.donated / r.rate) + person.extra + G.materialBonus(r,person)
     local used = 0
     for _, n in pairs(person.bids) do used = used + n end
     return earned - used, earned, used
@@ -97,10 +97,17 @@ end
 -- Ranges are computed identically everywhere, independent of the order bids arrived.
 function G.entries(r, index)
     local rows, total = {}, 0
+    local excluded = {}
+    if r.unique then
+        local order = r.bundles[index].order or math.huge
+        for _,b in ipairs(r.bundles) do
+            if b.roll and b.order and b.order<order and b.winner then excluded[b.winner]=true end
+        end
+    end
     for _, name in ipairs(G.names(r)) do
         local person = r.people[name]
         local n = person.bids[index] or 0
-        if n > 0 then
+        if n > 0 and not excluded[name] then
             rows[#rows+1] = { name = name, count = n, first = total + 1, last = total + n,
                 proxy = person.proxy[index] }
             total = total + n
@@ -145,14 +152,15 @@ function G.credit(r, name, donated, extra, fromSnapshot)
     local prior = name
     if G.regional and not fromSnapshot then
         if not name:find(" ") then
-            local resolved, err = matchDonor(r,name)
+            local resolved, err = G.matchDonor(r,name)
             if not resolved then return nil,err end
             name = resolved
         end
         local first = name:match("^(%S+) ")
         prior = first and r.people[first] and first or name
     end
-    local members, total = 0, floor(donated / r.rate) + extra
+    local earnedNow = floor(donated/r.rate)+extra+G.materialBonus(r,r.people[prior])
+    local members, total = 0, earnedNow
     for key in pairs(r.people) do
         members = members + 1
         if key:lower() == prior:lower() then
@@ -166,7 +174,7 @@ function G.credit(r, name, donated, extra, fromSnapshot)
     if total > 100000 then return nil, "This raffle supports 100,000 tickets." end
     if not r.people[prior] and members >= 200 then return nil, "This raffle supports 200 players." end
     local _, _, used = G.balance(r, prior)
-    if used > floor(donated / r.rate) + extra then return nil, "Reduce their entries before lowering this credit." end
+    if used > earnedNow then return nil, "Reduce their entries before lowering this credit." end
     local p = r.people[prior] or { bids = {}, proxy = {}, seq = 0 }
     if prior~=name then
         if r.people[name] then return nil,"Both names already have credits. Check the ledger." end
@@ -224,6 +232,11 @@ function G.record(r, index, roll)
     roll = G.number(roll, total)
     if not roll or roll == 0 then return nil, "Roll outside ticket range." end
     b.roll = roll
+    b.order = 1
+    for _,other in ipairs(r.bundles) do
+        if other~=b and other.roll then b.order=math.max(b.order,(other.order or 0)+1) end
+    end
+    b.winner=G.winner(r,index)
     for i, bundle in ipairs(r.bundles) do
         local _, size = G.entries(r, i)
         if size > 0 and not bundle.roll then return true end

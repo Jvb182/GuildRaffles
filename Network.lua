@@ -1,6 +1,6 @@
 local _, G = ...
-local prefix = "GuildDraw2"
-local chunkSize, maxChunks = 194, 440
+local prefix = "GuildDraw3"
+local chunkSize, maxChunks = 194, 560
 G.sharedLock = setmetatable({}, { __mode = "k" })
 local function fields(s, sep)
     local t = {}
@@ -17,12 +17,18 @@ end
 
 function G.pack(r)
     local lines = { table.concat({ r.id, r.rev, r.phase, r.title, r.unit, r.rate }, "^") }
-    for _, b in ipairs(r.bundles) do
-        lines[#lines+1] = table.concat({ "B", b.title, b.category, b.contents, itemsText(b), b.roll or 0 }, "^")
+    lines[#lines+1]=table.concat({"M",r.paused and 1 or 0,r.deadline or 0,r.unique and 1 or 0,r.round or 0,r.assistant or "",r.handoff or "",r.reminder or 0,r.startAt or 0},"^")
+    for _,rule in ipairs(r.rules or {}) do lines[#lines+1]="T^"..rule.unit.."^"..rule.rate end
+    local history=r.history or {}
+    for i=math.max(1,#history-15),#history do lines[#lines+1]="L^"..history[i] end
+    for i, b in ipairs(r.bundles) do
+        lines[#lines+1] = table.concat({ "B", b.title, b.category, b.contents, itemsText(b), b.roll or 0, b.roll and (b.order or i) or 0, b.attempt or 0, b.delivered and 1 or 0, b.manual and 1 or 0 }, "^")
     end
     for _, name in ipairs(G.names(r)) do
         local p = r.people[name]
-        local row = { "P", name, p.donated, p.extra, p.seq }
+        local amounts={}
+        for i in ipairs(r.rules or {}) do amounts[i]=p.materials and p.materials[i] or 0 end
+        local row = { "P", name, p.donated, p.extra, p.seq, table.concat(amounts,",") }
         for i = 1, #r.bundles do
             if p.bids[i] then
                 row[#row+1] = i .. (p.proxy[i] and "h" or "x") .. p.bids[i]
@@ -35,16 +41,35 @@ end
 
 local function parse(host, text)
     local lines = fields(text, "~")
-    assert(#lines <= 225)
+    assert(#lines <= 250)
     local h = fields(lines[1], "^")
     assert(#h == 6 and h[1]:match("^%d+$") and #h[1] <= 16)
     local r = assert(G.new(h[4], h[5], h[6], h[1]))
     r.host, r.rev = host, assert(G.number(h[2], 99999999))
     local results = {}
-    for i = 2, #lines do
+    r.rules,r.history={},{}
+    local m=fields(lines[2],"^")
+    assert(m[1]=="M" and #m==9)
+    r.paused=m[2]=="1" or nil
+    if m[3]~="0" then r.deadline=assert(G.number(m[3],9999999999)) end
+    r.unique=m[4]=="1" or nil
+    r.round=assert(G.number(m[5],99999999))
+    if m[6]~="" then r.assistant=assert(G.identity(m[6])) end
+    if m[7]~="" then r.handoff=assert(G.identity(m[7])) end
+    r.reminder=assert(G.number(m[8],99999999))
+    if m[9]~="0" then r.startAt=assert(G.number(m[9],9999999999)) end
+    for i = 3, #lines do
         local row = fields(lines[i], "^")
-        if row[1] == "B" then
-            assert(#row == 6 and r.phase == "draft")
+        if row[1]=="T" then
+            assert(#r.rules<5 and #row==3 and #row[2]<=32 and row[2]~="" and #r.bundles==0)
+            local rate=assert(G.number(row[3]))
+            assert(rate>0)
+            r.rules[#r.rules+1]={unit=row[2],rate=rate}
+        elseif row[1]=="L" then
+            assert(#row==2 and #row[2]<=720 and #r.history<16)
+            r.history[#r.history+1]=row[2]
+        elseif row[1] == "B" then
+            assert(#row == 10 and r.phase == "draft")
             local index = #r.bundles + 1
             local items = {}
             for id,qty in row[5]:gmatch("(%d+)x(%d+)") do
@@ -52,49 +77,78 @@ local function parse(host, text)
                 items[#items+1] = { id=tonumber(id), qty=tonumber(qty) }
             end
             assert(G.bundle(r, index, row[2], tonumber(row[3]), row[4], items))
-            results[index] = assert(G.number(row[6]))
+            local b=r.bundles[index]
+            b.attempt=assert(G.number(row[8]))
+            b.delivered=row[9]=="1" or nil
+            b.manual=row[10]=="1" or nil
+            local roll=assert(G.number(row[6]))
+            if roll>0 then
+                results[#results+1]={i=index,roll=roll,order=assert(G.number(row[7],99999999))}
+            else assert(not b.delivered and not b.manual) end
         else
-            assert(row[1] == "P" and #row >= 5 and #row <= 29)
+            assert(row[1] == "P" and #row >= 6 and #row <= 30)
             if r.phase == "draft" then assert(G.advance(r)) end
             local name = row[2]
             assert(G.ledgerName(name) == name and not r.people[name])
             -- Replicate the host's exact ledger, independent of our local roster.
             assert(G.credit(r, name, row[3], row[4], true))
-            for j = 6, #row do
+            local p=r.people[name]
+            p.materials={}
+            if #r.rules>0 then
+                local amounts=fields(row[6],",")
+                assert(#amounts==#r.rules)
+                for j,value in ipairs(amounts) do p.materials[j]=assert(G.number(value,10000000)) end
+            end
+            for j = 7, #row do
                 local index, mode, amount = row[j]:match("^(%d+)([hx])(%d+)$")
-                assert(G.bid(r, name, tonumber(index), amount, j-6, mode == "h"))
+                assert(G.bid(r, name, tonumber(index), amount, j-7, mode == "h"))
             end
             r.people[name].seq = assert(G.number(row[5], 99999999))
         end
     end
     if r.phase == "draft" then assert(G.advance(r)) end
+    local total=0
+    for n in pairs(r.people) do local _,earned=G.balance(r,n); total=total+earned end
+    assert(total<=100000)
     if h[3] == "locked" or h[3] == "done" then assert(G.advance(r)) end
-    if h[3] == "cancelled" then assert(G.cancel(r)) end
-    for i, roll in ipairs(results) do
-        if roll > 0 then assert(G.record(r, i, roll)) end
+    if h[3]=="cancelled" then r.phase="cancelled" end
+    if r.handoff then assert(r.phase=="cancelled") end
+    table.sort(results,function(a,b) return a.order<b.order end)
+    for _,result in ipairs(results) do
+        assert(G.record(r,result.i,result.roll))
+        r.bundles[result.i].order=result.order
     end
     assert(r.phase == h[3] and G.pack(r) == text)
     return r
 end
 
 function G.decode(host, text)
-    if #text > 84000 or text:find("[|%c]") then return end
+    if #text > 106000 or text:find("[|%c]") then return end
     local ok, r = pcall(parse, host, text)
     if ok then return r end
 end
 
 local function consistent(old, current)
     if not old then return true end
-    if old.rev > current.rev or old.title ~= current.title or old.rate ~= current.rate
+    if (old.round or 0)>(current.round or 0) or old.unique~=current.unique or old.rev > current.rev or old.title ~= current.title or old.rate ~= current.rate
         or old.unit ~= current.unit or #old.bundles ~= #current.bundles then return false end
     if old.rev == current.rev then return G.pack(old) == G.pack(current) end
+    if #(old.rules or {})~=#current.rules then return false end
+    for i,rule in ipairs(old.rules or {}) do
+        local other=current.rules[i]
+        if rule.unit~=other.unit or rule.rate~=other.rate then return false end
+    end
+    local reopened=current.round>(old.round or 0)
     for i, b in ipairs(old.bundles) do
         local new = current.bundles[i]
         if b.title ~= new.title or b.contents ~= new.contents or itemsText(b) ~= itemsText(new)
-            or b.category ~= new.category or (b.roll and b.roll ~= new.roll) then return false end
+            or b.category ~= new.category or new.attempt<(b.attempt or 0) then return false end
+        if reopened and (b.attempt or 0)>0 then return false end
+        if b.roll and (reopened or (new.attempt==(b.attempt or 0) and
+            (new.roll~=b.roll or new.order~=b.order or new.manual~=b.manual))) then return false end
     end
-    if old.phase == "done" or old.phase == "cancelled" then return false end
-    if old.phase == "locked" then
+    if old.phase=="cancelled" then return false end
+    if (old.phase=="locked" or old.phase=="done") and not reopened then
         if current.phase ~= "locked" and current.phase ~= "done" then return false end
         -- Compare the frozen ledger without version or roll fields.
         local a = G.pack(old):match("~P%^.*")
@@ -108,10 +162,13 @@ local sending, dirty, nextPublish, serial = nil, false, 0, 0
 local inbox, lastRequest = {}, -10
 function G.resetNetwork()
     sending, dirty, nextPublish = nil, false, 0
+    G.outbox,G.peers,G.probes,G.nextProbe={}, {}, {}, nil
+    G.runningDraw,G.late=nil,nil
     inbox, lastRequest = {}, -10
 end
 local function send(message)
     if not G.guild() then return false end
+    if #prefix+2+#G.guildID+#message>255 then return false end
     local ok, code = pcall(C_ChatInfo.SendAddonMessage, prefix, G.guildID .. ":" .. message, "GUILD")
     return ok and (code == nil or code == true or code == 0)
 end
@@ -123,23 +180,58 @@ function G.discover()
     if not send("Q") then G.notice("Guild channel unavailable. Try Refresh again.") end
 end
 
-function G.publish()
-    dirty = true
+function G.publish(r)
+    r=r or G.db.boards[G.db.hosted]
+    if not r or r.host~=G.me or r.id=="demo" or r.phase=="draft" then return end
+    local key=G.key(r)
+    for _,k in ipairs(G.outbox) do if k==key then return end end
+    table.insert(G.outbox,key)
+    dirty=true
 end
 
-function G.submit(r, index, amount)
-    if not G.guild() or G.db.boards[G.key(r)] ~= r then return G.notice("Refresh the current guild board first.") end
+function G.submitPlan(r,plan)
+    if not G.guild() or G.db.boards[G.key(r)]~=r or not G.accepting(r) then return G.notice("Refresh the current guild board first.") end
     if G.pending then return G.notice("Waiting for the host to confirm your previous entry.") end
-    local p = r.people[G.me]
+    local p=r.people[G.me]
     if not p then return G.notice("Ask the host to credit your tickets first.") end
-    if not amount or amount > G.balance(r, G.me) + (p.bids[index] or 0) then
-        return G.notice("Enter a whole number within your ticket balance.")
-    end
-    local message = table.concat({ "E", r.host, r.id, index, amount, p.seq }, "^")
-    if not send(message) then return G.notice("Could not send your entry. Try Refresh.") end
-    G.pending = { key = G.key(r), host = r.host, seq = p.seq, index = index,
-        amount = amount, untilTime = GetTime()+18, deadline = GetTime()+180 }
+    local message=table.concat({"V",r.host,r.id,p.seq,table.concat(plan,",")},"^")
+    if not send(message) then return G.notice("Could not send your entries. Try Refresh.") end
+    G.pending={key=G.key(r),host=r.host,seq=p.seq,plan=plan,untilTime=GetTime()+18,deadline=GetTime()+240}
     G.notice("Waiting for host confirmation…")
+end
+
+function G.submit(r,i,n)
+    local plan=G.plan(r,G.me)
+    if plan and n and r.bundles[i] then plan[i]=n; return G.submitPlan(r,plan) end
+end
+
+function G.fetchArchive(n)
+    if send("H^"..n) then G.notice("Requested past raffle "..n.." from online hosts.") end
+end
+
+function G.assist(r,name,units,extra)
+    if G.db.boards[G.key(r)]~=r or r.assistant~=G.me or not G.accepting(r) then return end
+    if not G.ledgerName(name) or not G.number(units,10000000) or not G.number(extra) then return G.notice("Check name and quantity.") end
+    if send(table.concat({"C",r.host,r.id,r.rev,G.ledgerName(name),units,extra},"^")) then
+        G.notice("Sent for host validation. Check History before sending again.")
+    end
+end
+
+local function receipt(r)
+    if not r.people[G.me] or r.phase~="open" then return end
+    local pending=G.pending and G.pending.key==G.key(r) and r.people[G.me].seq<=G.pending.seq
+    send(table.concat({"A",r.host,r.id,r.rev,G.version,pending and "pending" or "seen"},"^"))
+end
+
+function G.checkSync(r)
+    if r.host~=G.me or r.id=="demo" or r.phase~="open" then return end
+    if GetTime()<(G.nextProbe or 0) then return G.notice("Wait a few seconds before checking again.") end
+    if send("K^"..r.id) then
+        G.nextProbe=GetTime()+10
+        G.peers={}
+        G.notice("Checking credited players with guild sync on. No receipt means unknown.")
+        G.render()
+    else G.notice("Sync unavailable. Reconnect and try again.") end
 end
 
 local function receiveBoard(sender, packed)
@@ -150,15 +242,24 @@ local function receiveBoard(sender, packed)
     if not consistent(old, board) then return end
     G.remember(board)
     G.seen[key] = GetTime()
+    if not G.prefs.mute and board.phase=="open" and board.reminder>(old and old.reminder or 0) and G.balance(board,G.me)>0 then
+        G.notice("Reminder • You have tickets left on "..board.title..".")
+        if not G.visible() then print("GuildDraw • Tickets remaining on "..board.title..". Use /guilddraw list.") end
+    end
+    if board.phase=="open" and board.people[G.me] and (not old or not old.people[G.me] or old.phase~="open" or old.reminder~=board.reminder or board.paused~=old.paused or (G.pending and G.pending.key==key)) then
+        receipt(board)
+    end
     local pending = G.pending
     if pending and pending.key == key then
         local p = board.people[G.me]
         if p and p.seq > pending.seq then
             G.pending = nil
-            if (p.bids[pending.index] or 0) == pending.amount then
+            local same=true
+            for i,n in ipairs(pending.plan) do if (p.bids[i] or 0)~=n then same=false end end
+            if same then
                 G.notice("Entry confirmed by " .. G.short(sender) .. ".")
             else G.notice("The host changed your entry. Check the ledger.") end
-        elseif board.phase ~= "open" then
+        elseif not G.accepting(board) then
             G.pending = nil
             G.notice("Entries closed. Check the final ledger.")
         end
@@ -181,13 +282,46 @@ function G.receive(tag, text, channel, sender)
         if hosted and hosted.phase ~= "draft" then G.publish() end
         return
     end
-    if text:sub(1,2) == "E^" then
-        local parts = fields(text, "^")
-        if #parts ~= 6 or parts[2] ~= G.me or not hosted or hosted.id ~= parts[3] or hosted.phase ~= "open" then return end
-        local i, n, seq = G.number(parts[4], 24), G.number(parts[5]), G.number(parts[6], 99999999)
-        if G.bid(hosted, sender, i, n, seq) then
-            G.changed(hosted)
-        else G.publish() end
+    if text:sub(1,2)=="K^" then
+        local r=G.db.boards[sender..":"..text:sub(3)]
+        if r and r.host==sender and GetTime()>=(G.probes[sender] or 0) then
+            G.probes[sender]=GetTime()+8
+            receipt(r)
+        end
+        return
+    end
+    if text:sub(1,2)=="H^" then
+        local n=G.number(text:sub(3),30)
+        if not n or n==0 then return end
+        for _,key in ipairs(G.db.order) do
+            local b=G.db.boards[key]
+            if b.host==G.me and (b.phase=="done" or b.phase=="cancelled") then
+                n=n-1
+                if n==0 then G.publish(b); break end
+            end
+        end
+        return
+    end
+    if text:match("^[AVC]%^") then
+        local a=fields(text,"^")
+        if not hosted or hosted.phase~="open" then return end
+        if a[1]=="A" and #a==6 and a[2]==G.me and a[3]==hosted.id and hosted.people[sender] and a[5]==G.version then
+            local revision=G.number(a[4],hosted.rev)
+            if revision and (not G.peers[sender] or G.peers[sender].rev<=revision) then
+                G.peers[sender]={id=hosted.id,rev=revision,time=GetTime(),state=a[6]=="pending" and "pending" or "seen"}
+                if G.board()==hosted and G.sub=="Review" then
+                    if G.peers[sender].state=="pending" then G.confirm=nil; G.notice("Entry pending for "..sender..". Wait for confirmation.") end
+                    G.render()
+                end
+            end
+        elseif a[1]=="V" and #a==5 and a[2]==G.me and a[3]==hosted.id then
+            local values=fields(a[5],",")
+            local ok=G.allocate(hosted,sender,values,G.number(a[4],99999999),false)
+            if ok then G.changed(hosted) else G.publish() end
+        elseif a[1]=="C" and #a==7 and a[2]==G.me and hosted.assistant==sender and hosted.id==a[3] and
+            G.number(a[4],99999999)==hosted.rev and G.accepting(hosted) then
+            if G.post(hosted,a[5],a[6],a[7],nil,0,nil,sender) then G.changed(hosted) else G.publish() end
+        end
         return
     end
     local id, part, total, chunk = text:match("^S(%d+):(%d+):(%d+):(.+)$")
@@ -198,7 +332,7 @@ function G.receive(tag, text, channel, sender)
         local count = 0
         for _ in pairs(inbox) do count = count + 1 end
         if count >= 20 and not packet then return end
-        packet = { id = id, parts = {}, left = total, size = total, expires = GetTime()+100 }
+        packet = { id = id, parts = {}, left = total, size = total, expires = GetTime()+160 }
         inbox[sender] = packet
     end
     if packet.size ~= total or packet.parts[part] then return end
@@ -232,25 +366,27 @@ end
 
 function G.networkTick()
     local now = GetTime()
+    G.tickEvent(now)
     for sender, packet in pairs(inbox) do
         if now > packet.expires then inbox[sender] = nil end
     end
     if G.pending and now > G.pending.untilTime then
+        if G.current==G.pending.key then G.amounts={} end
         G.pending = nil
         G.notice("Entry unconfirmed. Refresh and check the ledger before trying again.")
         G.render()
         if G.current ~= "demo" then G.discover() end
     end
     if not (dirty or sending) or not G.db or not G.guild() then return end
-    local r = G.db.boards[G.db.hosted]
     if dirty and not sending and now >= nextPublish then
-        dirty = false
+        local r=G.db.boards[table.remove(G.outbox,1)]
+        dirty=#G.outbox>0
         if not r or r.phase == "draft" then return end
         local chunks = splitBoard(G.pack(r))
         if not chunks or #chunks>maxChunks then return G.notice("Could not encode this board for guild sync.") end
         serial = (serial+1) % 10000
-        sending = { parts = chunks, count = #chunks, i = 1, board = r, phase = r.phase,
-            id = GetServerTime() .. string.format("%04d", serial), failures = 0, guild = G.db }
+        sending = { parts = chunks, count = #chunks, i = 1, board = r, phase = r.phase, rev=r.rev,
+            id = GetServerTime() .. string.format("%04d", serial), failures = 0, guild = G.db, generation=r.round or 0 }
         nextPublish = now + 1.5
     end
     if not sending then return end
@@ -261,11 +397,11 @@ function G.networkTick()
     if send(message) then
         sending.i, sending.failures = i + 1, 0
         if i == sending.count then
-            if (sending.phase=="done" or sending.phase=="cancelled") and G.db.finalKey==G.key(sending.board) then
+            if (sending.phase=="done" or sending.phase=="cancelled") and G.db.finalKey==G.key(sending.board) and sending.board.rev==sending.rev then
                 G.db.finalKey = nil
                 if G.page=="Create" then G.notice("Final ledger sent. You can create the next draft.") end
             end
-            if sending.phase=="locked" and not G.sharedLock[sending.board] then
+            if sending.phase=="locked" and sending.board.rev==sending.rev and sending.board.phase=="locked" and sending.generation==(sending.board.round or 0) and not G.sharedLock[sending.board] then
                 G.sharedLock[sending.board] = true
                 if G.board()==sending.board then G.notice("Locked ledger sent. Ready to draw.") end
             end

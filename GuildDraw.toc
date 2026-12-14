@@ -2,11 +2,13 @@
 ## Title: |cffffcc72Guild|rDraw
 ## Notes: Guild raffles with shared bundles, public ticket ledgers and in-game draws. /guilddraw
 ## Author: Jvb182
-## Version: 0.1.5
+## Version: 0.2.0
 ## SavedVariablesPerCharacter: GuildDrawDB
 ## IconTexture: Interface\Icons\INV_Misc_Gift_02
 
 Raffle.lua
+Workflows.lua
 Network.lua
 Window.lua
+Desk.lua
 Main.lua

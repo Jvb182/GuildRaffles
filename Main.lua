@@ -22,7 +22,7 @@ local function guildIdentity()
 end
 
 function G.guild()
-    if not G.guildID then return false end
+    if not G.guildID or (G.prefs and G.prefs.offline) then return false end
     local name, id = guildIdentity()
     return id == G.guildID and name == G.guildName
 end
@@ -51,6 +51,7 @@ function G.rosterMatches(first)
 end
 
 function G.guildUnavailable()
+    if G.prefs and G.prefs.offline then return "Guild sync is off. Use Settings to reconnect." end
     if IsInGuild() then return "Waiting for WoW to identify your guild. Live sync is paused." end
     return "Join a guild to use live raffles. The demo works offline."
 end
@@ -66,7 +67,7 @@ function G.remember(r)
         if #db.order > 30 then
             for i = #db.order, 1, -1 do
                 local old = db.order[i]
-                if old ~= db.hosted and old ~= G.current then
+                if old ~= db.hosted and old ~= G.current and db.boards[old].phase~="draft" then
                     table.remove(db.order, i)
                     db.boards[old], G.seen[old] = nil, nil
                     break
@@ -92,6 +93,13 @@ function G.go(key, page)
     G.current, G.page, G.index = key, page or "Bundles", 1
     G.inspect, G.person = nil,nil
     G.amounts, G.proxy, G.offsets, G.form, G.confirm = {}, nil, {}, {}, nil
+    G.guest,G.sub,G.search,G.aux,G.batchReview=nil,nil,{}, {},nil
+    local board=G.board()
+    if board and board.id~="demo" and board.host==G.me and G.editable(board) then
+        G.db.forms=G.db.forms or {}
+        G.db.forms[key]=G.db.forms[key] or {}
+        G.form=G.db.forms[key]
+    end
     G.notice("")
     G.render()
     local list = not key and not page and not leavingDemo
@@ -105,10 +113,13 @@ function G.changed(r, info)
         G.confirm = nil
         G.notice("The raffle changed. Review the new totals before confirming.")
     end
-    if r.id ~= "demo" and (r.phase == "done" or r.phase == "cancelled") then
+    if r.id ~= "demo" and G.db.hosted==G.key(r) and (r.phase == "done" or r.phase == "cancelled") then
         G.db.finalKey = G.key(r)
     end
-    if r.id ~= "demo" and r.phase ~= "draft" then G.publish() end
+    if r.id ~= "demo" and r.phase ~= "draft" then
+        G.publish(r)
+        if G.db.forms and not G.editable(r) then G.db.forms[G.key(r)]=nil end
+    end
     if info then G.notice(info) end
     if G.current == G.key(r) or r.id == "demo" or not G.current then G.render() end
 end
@@ -116,19 +127,25 @@ end
 function G.create(title, unit, rate)
     if not G.guild() then return G.notice(G.guildUnavailable()) end
     local existing = G.db.boards[G.db.hosted]
-    if existing and existing.phase ~= "done" and existing.phase ~= "cancelled" then
-        return G.notice("Finish your current raffle first. You can resume it from Raffles.")
+    if #G.db.order>=30 then
+        local drafts=0
+        for _,key in ipairs(G.db.order) do if G.db.boards[key].phase=="draft" then drafts=drafts+1 end end
+        if drafts>=25 then return G.notice("Discard an unused draft before creating another.") end
     end
     if existing and G.db.finalKey == G.db.hosted then
         G.publish()
         return G.notice("Sharing the previous raffle's final ledger. Try Create draft again in a moment.")
     end
-    local id = tostring(GetServerTime()) .. string.format("%04d", math.random(0,9999))
+    local id
+    repeat
+        id=tostring(GetServerTime())..string.format("%04d",math.random(0,9999))
+    until not G.db.boards[G.me..":"..id]
     local r, err = G.new(title, unit, rate, id)
     if not r then return G.notice(err) end
     G.remember(r)
-    G.db.hosted = G.key(r)
-    G.go(G.db.hosted, "Organize")
+    if not existing or existing.phase=="done" or existing.phase=="cancelled" then G.db.hosted=G.key(r) end
+    G.go(G.key(r), "Organize")
+    return r
 end
 
 function G.demoStart()
@@ -153,6 +170,11 @@ local function changeGuild()
     end
     G.db, G.guildName, G.guildID = db, name, id
     G.resetNetwork()
+    for _,r in pairs(db.boards) do
+        for i,b in ipairs(r.bundles) do
+            if b.roll and not b.order then b.order=i; b.winner=G.winner(r,i) end
+        end
+    end
     G.seen, G.pending, G.rolling = {}, nil, nil
     if G.current ~= "demo" then G.go(nil,"Bundles") end
     local hosted = G.db.boards[G.db.hosted]
@@ -178,10 +200,14 @@ function G.parseRoll(format, text)
     return values[1], tonumber(values[2]), tonumber(values[3]), tonumber(values[4])
 end
 
-local function applyRoll(r, index, value)
+function G.applyRoll(r, index, value, manual)
     local ok, err = G.record(r, index, value)
     if not ok then return G.notice(err) end
+    G.late=nil
+    r.bundles[index].manual=manual or nil
     local name = G.short(G.winner(r, index))
+    G.audit(r,(manual and "Manual" or (r.id=="demo" and "Practice" or "Draw")).." #"..index.." • "..name.." • ticket "..value)
+    if G.runningDraw then G.nextDraw=GetTime()+1.5 end
     G.changed(r, name .. " won " .. r.bundles[index].title .. " with ticket #" .. value .. ".")
 end
 
@@ -189,20 +215,21 @@ function G.draw(r, index)
     if G.rolling or r.host ~= G.me or r.phase ~= "locked" or r.bundles[index].roll then return end
     local _, total = G.entries(r, index)
     if total == 0 then return G.notice("No entries in this bundle.") end
-    if r.id == "demo" then return applyRoll(r, index, math.random(1, total)) end
+    if r.id == "demo" then return G.applyRoll(r, index, math.random(1, total)) end
     if not G.guild() or G.db.boards[G.db.hosted] ~= r then return G.notice("Reconnect to your guild first.") end
     if not G.sharedLock[r] then return G.notice("Sharing the locked ledger. Try the draw again after sync.") end
-    if total == 1 then return applyRoll(r, index, 1) end
+    if total == 1 then return G.applyRoll(r, index, 1) end
     local pending = { board = r, index = index, total = total }
     G.rolling = pending
     G.notice("Waiting for your WoW roll from 1 to " .. total .. "…")
     C_Timer.After(12, function()
         if G.rolling == pending then
-            G.rolling = nil
+            G.rolling,G.runningDraw,G.late = nil,nil,pending
             G.notice("No matching system roll received. Check system chat before retrying.")
             G.render()
         end
     end)
+    G.late=nil
     RandomRoll(1, total)
 end
 
@@ -213,7 +240,7 @@ local function systemRoll(text)
     local roller, value, low, high = G.parseRoll(RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)", text)
     if G.identity(roller) == G.me and low == 1 and high == request.total then
         G.rolling = nil
-        applyRoll(request.board, request.index, value)
+        G.applyRoll(request.board, request.index, value)
     end
 end
 
@@ -221,7 +248,9 @@ local function command(input)
     local cmd = G.clean(input):lower()
     changeGuild()
     G.show()
-    if cmd == "demo" then G.demoStart()
+    if cmd=="settings" or cmd=="help" then G.go(nil,cmd=="settings" and "Settings" or "Guide")
+    elseif cmd=="practice" then G.practice()
+    elseif cmd == "demo" then G.demoStart()
     elseif cmd == "new" then G.go(nil, "Create")
     elseif cmd == "list" then G.go(nil)
     elseif not G.current and G.page ~= "Create" then G.go(nil)
@@ -249,6 +278,8 @@ frame:SetScript("OnEvent", function(self, event, ...)
             return
         end
         GuildDrawDB = GuildDrawDB or {}
+        GuildDrawDB[1]=GuildDrawDB[1] or {}
+        G.prefs=GuildDrawDB[1]
         G.offsets, G.form = {}, {}
         changeGuild()
         G.networkStart()
