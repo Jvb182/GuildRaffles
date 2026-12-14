@@ -8,6 +8,10 @@ Type `/guilddraw demo`. You have 42 tickets. Try 20 on Feathers & fur and **All*
 
 ## How the guild shares a board
 
+**Everyone on a live board needs GuildDraw 0.1.2 or later.** This build uses WoW's guild club ID to separate saved boards and to check every sync message. Older versions cannot join these raffles. If WoW hasn't supplied your guild ID yet, live sync waits. You can still practice with `/guilddraw demo`.
+
+Boards from 0.1.0 and 0.1.1 only stored a guild name. GuildDraw keeps those saves separate and never publishes them automatically. If you were testing a raffle on an older version, recreate it on the new version before taking live entries.
+
 Everyone installs the same addon. The character who creates the raffle is its host. The host's copy keeps the official ledger. WoW carries GuildDraw messages through the guild channel without putting them in normal chat. There is no separate website or server to set up.
 
 For example, if you have 42 tickets and save 20 on Pets, your addon requests that total. The host checks your character, balance and last entry change. Once accepted, the host sends the updated board to the guild. Everyone can see your 20 tickets, and you have 22 left. Wait for **Entry confirmed** before treating an entry as final.

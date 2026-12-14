@@ -1,14 +1,16 @@
 -- Run from GuildDraw with the sibling Taskboard WoW Forever test fixture.
 QB_TEST_ROOT = "../taskboard/tests/"
 local Mock = dofile(QB_TEST_ROOT .. "wowmock.lua")
-local function client(name, saved)
+local function client(name, saved, guild)
     local m = Mock.new({ name=name })
     local env, G = m.env, {}
-    env.GetGuildInfo = function() return "Moonwatch" end
+    m.guild = guild or {name="Moonwatch",id=101}
+    env.GetGuildInfo = function() return m.guild.name end
+    env.C_Club = { GetGuildClubId = function() return m.guild.id end }
     local first,last = name:match("^(%S+) (%S+)$")
     env.RegionalUniqueNamesEnabled = function() return last ~= nil end
     env.UnitNameUnmodified = function() return first or name,last end
-    env.IsInGuild = function() return true end
+    env.IsInGuild = function() return m.guild.name~=nil end
     env.STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
     env.GuildDrawDB = saved
     env.RANDOM_ROLL_RESULT = "%s rolls %d (%d-%d)"
@@ -244,7 +246,7 @@ local before=G.pack(r)
 assert(not G.decode(G.me,before:gsub("~B","~P",1)))
 assert(not G.decode(G.me,"bogus"))
 assert(not G.decode(G.me,before .. "|T"))
-a.Fire("CHAT_MSG_ADDON","GuildDraw1","E^"..G.me.."^"..r.id.."^1^0^2","GUILD","Fake-Forever")
+a.Fire("CHAT_MSG_ADDON","GuildDraw2","101:E^"..G.me.."^"..r.id.."^1^0^2","GUILD","Fake-Forever")
 assert(before==G.pack(r))
 print("PASS guild sync, host validation, credits, proxy, replay, overspend, invalid traffic")
 
@@ -479,3 +481,126 @@ assert(visibleText(visitor,"Waiting for host…"))
 visitor.Advance(19)
 assert(not V.pending and visibleText(visitor,"Save entry") and V.message:find("unconfirmed"))
 print("PASS disconnected host timeout and retry controls")
+
+-- Two unrelated guilds can use the same display name, and the same player can join both.
+local owner=client("Test Host")
+local M=owner.G
+M.create("Guild A prizes","Cloth",5)
+local original=M.board()
+for i=1,5 do assert(M.bundle(original,i,"Bundle "..i,1,string.rep("X",160))) end
+assert(M.credit(original,"Test Guest",100,0))
+assert(M.advance(original))
+M.changed(original)
+owner.Advance(.2)
+assert(#owner.sent==1)
+owner.sent={}
+owner.guild.id=202
+owner.Advance(2)
+assert(#owner.sent==0,"in-flight board sent after club ID changed before event")
+owner.Fire("PLAYER_GUILD_UPDATE","player")
+owner.Advance(3)
+assert(not M.db.hosted and #M.db.order==0 and M.board()==nil)
+for _,msg in ipairs(owner.sent) do assert(msg.text=="202:Q") end
+owner.sent={}
+owner.guild.id="101"
+owner.guild.name="Renamed guild"
+owner.Fire("PLAYER_GUILD_UPDATE","player")
+assert(M.db.boards[M.db.hosted]==original and M.guildName=="Renamed guild")
+owner.Advance(5)
+local same=client("Test Guest",nil,{name="Renamed guild",id="101"})
+local other=client("Test Guest",nil,{name="Renamed guild",id=202})
+local function inject(m, msg, channel)
+    m.Fire("CHAT_MSG_ADDON",msg.prefix,msg.text,channel or msg.channel,M.me)
+end
+local packets={}
+for _,msg in ipairs(owner.sent) do
+    assert(msg.prefix=="GuildDraw2" and msg.channel=="GUILD" and msg.text:match("^101:"))
+    if msg.text:match("^101:S") then
+        packets[#packets+1]=msg
+        inject(same,msg)
+        inject(other,msg)
+    end
+end
+assert(#packets>1 and #same.G.db.order==1 and #other.G.db.order==0)
+owner.sent={}
+for _,text in ipairs({"202:Q","Q","202:E^"..M.me.."^"..original.id.."^1^5^0"}) do
+    owner.Fire("CHAT_MSG_ADDON","GuildDraw2",text,"GUILD","Test Guest")
+end
+owner.Fire("CHAT_MSG_ADDON","GuildDraw1","Q","GUILD","Test Guest")
+owner.Advance(4)
+assert(#owner.sent==0 and M.balance(original,same.G.me)==20)
+print("PASS same-name guild swap, interrupted send, rename, foreign snapshots, entries and requests")
+
+local switching=client("Test Guest")
+inject(switching,packets[1])
+switching.guild.id=202
+switching.Fire("PLAYER_GUILD_UPDATE")
+switching.guild.id=101
+switching.Fire("PLAYER_GUILD_UPDATE")
+for i=2,#packets do inject(switching,packets[i]) end
+assert(#switching.G.db.order==0,"partial snapshot survived guild switch")
+for _,channel in ipairs({"PARTY","WHISPER","RAID"}) do inject(switching,packets[1],channel) end
+assert(#switching.G.db.order==0)
+inject(switching,packets[1])
+assert(#switching.G.db.order==1)
+local old=switching.G.db.boards[M.key(original)]
+switching.G.submit(old,1,5)
+assert(switching.G.pending)
+switching.guild.id=202
+switching.Fire("PLAYER_GUILD_UPDATE")
+switching.sent={}
+switching.G.submit(old,1,5)
+switching.Advance(20)
+assert(not switching.G.pending and #switching.sent==0)
+print("PASS partial packets, pending bids and stale board actions isolated across guild changes")
+
+local legacy={Moonwatch=M.db}
+local isolated=client("Test Host",legacy)
+isolated.Advance(5)
+assert(#isolated.sent==0 and #isolated.G.db.order==0 and legacy.Moonwatch.boards[M.key(original)]==original)
+local saved=owner.env.GuildDrawDB
+local delayed=client("Test Host",saved,{name="Moonwatch"})
+delayed.G.create("No ID","Cloth",1)
+delayed.G.discover()
+delayed.Advance(3)
+assert(#delayed.sent==0 and #delayed.G.db.order==0)
+delayed.open("demo")
+assert(delayed.G.board().id=="demo")
+delayed.guild.id=101
+delayed.Fire("INITIAL_CLUBS_LOADED")
+assert(delayed.G.db.boards[M.key(original)]==original and delayed.G.board().id=="demo")
+delayed.guild.id=nil
+delayed.Fire("PLAYER_GUILD_UPDATE")
+delayed.Advance(5)
+assert(not delayed.G.guild() and #delayed.sent==0 and #delayed.G.db.order==0)
+print("PASS name-only saves quarantined, unavailable ID, delayed club initialization and demo")
+
+local wide=client("Test Host",nil,{name="Moonwatch",id="18446744073709551614"})
+wide.G.create("Long guild ID","Cloth",5)
+local prizes=wide.G.board()
+for i=1,24 do assert(wide.G.bundle(prizes,i,"Prize "..i,2,string.rep("X",220))) end
+assert(wide.G.advance(prizes))
+wide.G.changed(prizes)
+wide.Advance(10)
+assert(#wide.sent>1)
+local adjacent=client("Test Guest",nil,{name="Moonwatch",id="18446744073709551615"})
+for _,msg in ipairs(wide.sent) do
+    assert(#msg.text+#msg.prefix+1<=255 and msg.text:match("^18446744073709551614:"))
+    inject(adjacent,msg)
+end
+assert(#adjacent.G.db.order==0)
+wide.sent={}
+for _,id in ipairs({0, "0", -1, 1.5, 2^53, "unknown", ""}) do
+    wide.guild.id=id
+    wide.Fire("PLAYER_GUILD_UPDATE")
+    wide.G.discover()
+    assert(not wide.G.guild() and not wide.G.db.hosted)
+end
+wide.env.C_Club.GetGuildClubId=function() error("Clubs unavailable") end
+wide.Fire("INITIAL_CLUBS_LOADED")
+wide.G.discover()
+wide.env.C_Club=nil
+wide.Fire("PLAYER_GUILD_UPDATE")
+wide.Advance(5)
+assert(not wide.G.guild() and #wide.sent==0)
+print("PASS distinct 64-bit guild IDs, message length, invalid IDs and unavailable club API")

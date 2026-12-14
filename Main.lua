@@ -4,12 +4,32 @@ G.page = "Bundles"
 G.index = 1
 G.amounts = {}
 
-local function guildName()
-    if IsInGuild() then return GetGuildInfo("player") end
+-- Club IDs can arrive after login. Never substitute a display name or a
+-- rounded Lua number for an unknown ID.
+local function guildIdentity()
+    if not IsInGuild() then return end
+    local name = GetGuildInfo("player")
+    if issecretvalue and issecretvalue(name) then return end
+    if not name or name == "" then return end
+    if not C_Club or not C_Club.GetGuildClubId then return name end
+    local ok, id = pcall(C_Club.GetGuildClubId)
+    if not ok or (issecretvalue and issecretvalue(id)) then return name end
+    if type(id) == "number" and id > 0 and id <= 9007199254740991 and id == math.floor(id) then
+        id = string.format("%.0f", id)
+    end
+    if type(id) == "string" and #id <= 20 and id:match("^[1-9]%d*$") then return name, id end
+    return name
 end
 
 function G.guild()
-    return G.db and G.guildName and G.guildName == guildName()
+    if not G.guildID then return false end
+    local name, id = guildIdentity()
+    return id == G.guildID and name == G.guildName
+end
+
+function G.guildUnavailable()
+    if IsInGuild() then return "Waiting for WoW to identify your guild. Live sync is paused." end
+    return "Join a guild to use live raffles. The demo works offline."
 end
 
 function G.key(r)
@@ -71,7 +91,7 @@ function G.changed(r, info)
 end
 
 function G.create(title, unit, rate)
-    if not G.guild() then return G.notice("Join a guild first, or try the local demo.") end
+    if not G.guild() then return G.notice(G.guildUnavailable()) end
     local existing = G.db.boards[G.db.hosted]
     if existing and existing.phase ~= "done" and existing.phase ~= "cancelled" then
         return G.notice("Finish your current raffle first. You can resume it from Raffles.")
@@ -94,14 +114,24 @@ function G.demoStart()
 end
 
 local function changeGuild()
-    local name = guildName()
-    if G.db and name == G.guildName then return end
-    local key = name or ""
-    GuildDrawDB[key] = GuildDrawDB[key] or { boards = {}, order = {} }
-    G.db, G.guildName = GuildDrawDB[key], name
+    local name, id = guildIdentity()
+    if G.db and id == G.guildID then
+        if name ~= G.guildName then G.guildName = name; G.render() end
+        return
+    end
+    -- Version 1 used string keys for guild names. Leave those saves untouched
+    -- and unreachable from live sync, even when the same name appears again.
+    local db = { boards = {}, order = {} }
+    if id then
+        GuildDrawDB[2] = GuildDrawDB[2] or {}
+        local byID = GuildDrawDB[2]
+        byID[id] = byID[id] or db
+        db = byID[id]
+    end
+    G.db, G.guildName, G.guildID = db, name, id
     G.resetNetwork()
     G.seen, G.pending, G.rolling = {}, nil, nil
-    if G.current ~= "demo" then G.go(nil) end
+    if G.current ~= "demo" then G.go(nil,"Bundles") end
     local hosted = G.db.boards[G.db.hosted]
     if hosted and hosted.phase ~= "draft" then G.publish() end
 end
@@ -137,7 +167,7 @@ function G.draw(r, index)
     local _, total = G.entries(r, index)
     if total == 0 then return G.notice("No entries in this bundle.") end
     if r.id == "demo" then return applyRoll(r, index, math.random(1, total)) end
-    if not G.guild() or G.db.hosted ~= G.key(r) then return G.notice("Reconnect to your guild first.") end
+    if not G.guild() or G.db.boards[G.db.hosted] ~= r then return G.notice("Reconnect to your guild first.") end
     if not G.sharedLock[r] then return G.notice("Sharing the locked ledger. Try the draw again after sync.") end
     if total == 1 then return applyRoll(r, index, 1) end
     local pending = { board = r, index = index, total = total }
@@ -156,6 +186,7 @@ end
 local function systemRoll(text)
     local request = G.rolling
     if not request or not text or (issecretvalue and issecretvalue(text)) then return end
+    if not G.guild() or G.db.boards[G.db.hosted] ~= request.board then return end
     local roller, value, low, high = G.parseRoll(RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)", text)
     if G.identity(roller) == G.me and low == 1 and high == request.total then
         G.rolling = nil
@@ -165,6 +196,7 @@ end
 
 local function command(input)
     local cmd = G.clean(input):lower()
+    changeGuild()
     G.show()
     if cmd == "demo" then G.demoStart()
     elseif cmd == "new" then G.go(nil, "Create")
@@ -202,6 +234,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
         self:RegisterEvent("ITEM_DATA_LOAD_RESULT")
         self:RegisterEvent("PLAYER_GUILD_UPDATE")
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
+        self:RegisterEvent("INITIAL_CLUBS_LOADED")
+        self:RegisterEvent("CLUB_UPDATED")
+        self:RegisterEvent("CLUB_ADDED")
+        self:RegisterEvent("CLUB_REMOVED")
         SLASH_GUILDDRAW1, SLASH_GUILDDRAW2 = "/guilddraw", "/gdraw"
         SlashCmdList.GUILDDRAW = command
     elseif event == "CHAT_MSG_ADDON" then G.receive(...)

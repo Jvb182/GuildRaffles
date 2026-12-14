@@ -166,7 +166,7 @@ end
 
 local function lobby()
     label(26,84,540,38,"Guild raffles",27)
-    label(26,125,610,21,G.guildName or "The demo is available outside a guild.",14,muted)
+    label(26,125,610,21,G.guildID and G.guildName or G.guildUnavailable(),14,muted)
     button(646,90,94,36,"Refresh",G.discover)
     button(750,90,144,36,"New raffle",function() G.go(nil,"Create") end,"gold")
     rect(26,166,868,87,"292541")

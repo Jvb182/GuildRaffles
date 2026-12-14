@@ -1,5 +1,6 @@
 local _, G = ...
-local prefix = "GuildDraw1"
+local prefix = "GuildDraw2"
+local chunkSize, maxChunks = 194, 440
 G.sharedLock = setmetatable({}, { __mode = "k" })
 local function fields(s, sep)
     local t = {}
@@ -110,12 +111,12 @@ function G.resetNetwork()
 end
 local function send(message)
     if not G.guild() then return false end
-    local ok, code = pcall(C_ChatInfo.SendAddonMessage, prefix, message, "GUILD")
+    local ok, code = pcall(C_ChatInfo.SendAddonMessage, prefix, G.guildID .. ":" .. message, "GUILD")
     return ok and (code == nil or code == true or code == 0)
 end
 
 function G.discover()
-    if not G.guild() then return G.notice("Join a guild to find live raffles. The demo works offline.") end
+    if not G.guild() then return G.notice(G.guildUnavailable()) end
     if GetTime() - lastRequest < 3 then return end
     lastRequest = GetTime()
     if not send("Q") then G.notice("Guild channel unavailable. Try Refresh again.") end
@@ -126,6 +127,7 @@ function G.publish()
 end
 
 function G.submit(r, index, amount)
+    if not G.guild() or G.db.boards[G.key(r)] ~= r then return G.notice("Refresh the current guild board first.") end
     if G.pending then return G.notice("Waiting for the host to confirm your previous entry.") end
     local p = r.people[G.me]
     if not p then return G.notice("Ask the host to credit your tickets first.") end
@@ -167,8 +169,12 @@ end
 function G.receive(tag, text, channel, sender)
     if tag ~= prefix or channel ~= "GUILD" or not G.guild() then return end
     if issecretvalue and (issecretvalue(sender) or issecretvalue(text)) then return end
+    if type(text) ~= "string" or #text > 255 then return end
+    local scope = G.guildID .. ":"
+    if text:sub(1,#scope) ~= scope then return end
+    text = text:sub(#scope+1)
     sender = G.identity(sender)
-    if not sender or sender == G.me or type(text) ~= "string" or #text > 255 then return end
+    if not sender or sender == G.me then return end
     local hosted = G.db.boards[G.db.hosted]
     if text == "Q" then
         if hosted and hosted.phase ~= "draft" then G.publish() end
@@ -185,7 +191,7 @@ function G.receive(tag, text, channel, sender)
     end
     local id, part, total, chunk = text:match("^S(%d+):(%d+):(%d+):(.+)$")
     part, total = tonumber(part), tonumber(total)
-    if not id or #id > 18 or part < 1 or part > total or total > 400 then return end
+    if not id or #id > 18 or part < 1 or part > total or total > maxChunks or #chunk > chunkSize then return end
     local packet = inbox[sender]
     if not packet or packet.id ~= id then
         local count = 0
@@ -212,7 +218,7 @@ end
 local function splitBoard(data)
     local chunks, start = {}, 1
     while start <= #data do
-        local nextStart = math.min(start+210,#data+1)
+        local nextStart = math.min(start+chunkSize,#data+1)
         while nextStart>start and data:byte(nextStart) and data:byte(nextStart)>=128 and data:byte(nextStart)<192 do
             nextStart = nextStart-1
         end
@@ -240,7 +246,7 @@ function G.networkTick()
         dirty = false
         if not r or r.phase == "draft" then return end
         local chunks = splitBoard(G.pack(r))
-        if not chunks or #chunks>400 then return G.notice("Could not encode this board for guild sync.") end
+        if not chunks or #chunks>maxChunks then return G.notice("Could not encode this board for guild sync.") end
         serial = (serial+1) % 10000
         sending = { parts = chunks, count = #chunks, i = 1, board = r, phase = r.phase,
             id = GetServerTime() .. string.format("%04d", serial), failures = 0, guild = G.db }
