@@ -37,6 +37,33 @@ function G.identity(raw)
     return titleCase(name) .. "-" .. realm
 end
 
+-- A host can keep a first-name-only row for manual entries. Never use
+-- that shortcut to identify a network sender or the owner of a roll.
+function G.ledgerName(raw)
+    local full = G.identity(raw)
+    if full or not G.regional or type(raw)~="string" then return full end
+    local first = raw:match("^%s*([%a\128-\255']+)%s*$")
+    if first and #first<=48 and first:find("[%a\128-\255]") then return titleCase(first) end
+end
+
+local function matchDonor(r, first)
+    local match, ambiguous
+    local function check(full)
+        if full and full:match("^(%S+) ") == first then
+            if match and match ~= full then ambiguous = true end
+            match = full
+        end
+    end
+    check(r.host)
+    for name in pairs(r.people) do check(name) end
+    if r.id ~= "demo" and G.rosterMatches then
+        local matches = G.rosterMatches(first)
+        for _,name in ipairs(matches) do check(name) end
+    end
+    if ambiguous then return nil, "More than one "..first..". Add the last name to choose the right player." end
+    return match or first
+end
+
 function G.short(name)
     local character, realm = name:match("^([^-]+)%-(.+)$")
     if realm and realm:lower() == G.realm:lower() then return character end
@@ -111,27 +138,43 @@ function G.bundle(r, index, title, category, contents, items)
     return true
 end
 
-function G.credit(r, name, donated, extra)
+function G.credit(r, name, donated, extra, fromSnapshot)
     if r.phase ~= "draft" and r.phase ~= "open" then return nil, "The ledger is locked." end
-    name, donated, extra = G.identity(name), G.number(donated, 10000000), G.number(extra)
+    name, donated, extra = G.ledgerName(name), G.number(donated, 10000000), G.number(extra)
     if not name or not donated or not extra then return nil, "Check the character name and totals." end
+    local prior = name
+    if G.regional and not fromSnapshot then
+        if not name:find(" ") then
+            local resolved, err = matchDonor(r,name)
+            if not resolved then return nil,err end
+            name = resolved
+        end
+        local first = name:match("^(%S+) ")
+        prior = first and r.people[first] and first or name
+    end
     local members, total = 0, floor(donated / r.rate) + extra
     for key in pairs(r.people) do
         members = members + 1
-        if key:lower() == name:lower() then name = key
+        if key:lower() == prior:lower() then
+            if prior==name then name=key end
+            prior=key
         else
             local _, earned = G.balance(r, key)
             total = total + earned
         end
     end
     if total > 100000 then return nil, "This raffle supports 100,000 tickets." end
-    if not r.people[name] and members >= 200 then return nil, "This raffle supports 200 players." end
-    local _, _, used = G.balance(r, name)
+    if not r.people[prior] and members >= 200 then return nil, "This raffle supports 200 players." end
+    local _, _, used = G.balance(r, prior)
     if used > floor(donated / r.rate) + extra then return nil, "Reduce their entries before lowering this credit." end
-    local p = r.people[name] or { bids = {}, proxy = {}, seq = 0 }
+    local p = r.people[prior] or { bids = {}, proxy = {}, seq = 0 }
+    if prior~=name then
+        if r.people[name] then return nil,"Both names already have credits. Check the ledger." end
+        r.people[prior] = nil
+    end
     p.donated, p.extra = donated, extra
     r.people[name] = p
-    return true
+    return true,nil,name
 end
 
 function G.bid(r, name, index, amount, expected, proxy)

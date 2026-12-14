@@ -119,7 +119,10 @@ local function field(x,y,w,key,default,limit,numeric,tableRef)
     rect(x,y,w,32,"101220","ARTWORK")
     place(edit,x,y,w,32)
     if edit.key ~= key or edit.data ~= data then edit:ClearFocus() end
-    if edit.key=="itemID" then edit:SetScript("OnReceiveDrag",nil) end
+    if edit.key=="itemID" then
+        edit:SetScript("OnReceiveDrag",nil)
+        edit:SetScript("OnMouseDown",nil)
+    end
     edit.data, edit.key = data, key
     edit:SetMaxLetters(limit or 50)
     local value = data[key] or tostring(default or "")
@@ -213,7 +216,7 @@ end
 
 local function creditChanged(r)
     local f = G.form
-    local name = G.identity(f.player)
+    local name = G.ledgerName(f.player)
     local person = name and r.people[name]
     if G.clean(f.player) ~= "" and not person then return true end
     return G.number(f.donated or "0",10000000) ~= (person and person.donated or 0)
@@ -543,11 +546,14 @@ local function editBundle(i, b)
     G.render()
 end
 
+local itemBox, quantityBox
 local function addItem(id)
     local form = G.form
-    local qty = G.number(form.quantity,9999)
+    -- The visible edit can be ahead of the saved value while it has focus.
+    local qty = G.number(quantityBox:GetText(),9999)
     id = G.number(id,9999999)
-    if not id or id==0 or not qty or qty==0 then return G.notice("Choose an item and a positive quantity.") end
+    if not id or id==0 then return G.notice("Enter a valid item ID or drag an item from your bags.") end
+    if not qty or qty==0 then return G.notice("Enter a quantity from 1 to 9,999, then add the item again.") end
     local target
     for _,item in ipairs(form.items) do if item.id==id then target=item end end
     if not target then
@@ -564,10 +570,21 @@ local function addItem(id)
     return true
 end
 
-local itemBox
+local function linkID(link)
+    if type(link)=="string" then return link:match("|Hitem:(%d+)") or link:match("^item:(%d+)") end
+end
+
 local function dragItem()
-    local kind,id = GetCursorInfo()
-    if kind=="item" and addItem(id) then ClearCursor() end
+    local kind,id,link = GetCursorInfo()
+    if kind~="item" then return end
+    if issecretvalue and (issecretvalue(id) or issecretvalue(link)) then
+        return G.notice("WoW is hiding this item. Try again outside combat or type its item ID.")
+    end
+    local item = G.number(linkID(link) or linkID(id) or id,9999999)
+    if not item or item==0 then
+        return G.notice("Couldn't read the dropped item. Focus Item ID and Shift-click it in your bags.")
+    end
+    if addItem(item) then ClearCursor() end
 end
 
 local function itemEditor(form)
@@ -582,8 +599,11 @@ local function itemEditor(form)
     label(206,297,74,18,"Quantity",12,muted)
     itemBox = field(47,321,145,"itemID","",7,true)
     itemBox:SetScript("OnReceiveDrag",dragItem)
-    field(206,321,90,"quantity","1",4,true)
-    button(309,321,106,32,"Add item",function() addItem(form.itemID) end,"gold")
+    itemBox:SetScript("OnMouseDown",function(_,mouse)
+        if mouse=="LeftButton" then dragItem() end
+    end)
+    quantityBox = field(206,321,90,"quantity","1",4,true)
+    button(309,321,106,32,"Add item",function() addItem(itemBox:GetText()) end,"gold")
     local first = page("editItems",#form.items,5,301,538)
     for i=1,5 do
         local index = first+i
@@ -689,21 +709,23 @@ local function organizer(r)
         G.notice("Form cleared. Saved credits are unchanged.")
     end)
     label(478,242,392,42,"Check your mail, then set lifetime totals for this raffle. Saving twice uses the same totals.",13,muted,"LEFT",true)
-    label(478,293,392,22,G.regional and "Full character name  /  First Last" or "Character  /  Name-Realm for another realm",13,muted)
+    label(478,293,392,22,G.regional and "Character  /  First name or first and last" or "Character  /  Name-Realm for another realm",13,muted)
     field(478,320,393,"player","",72)
     label(478,364,191,20,r.unit .. " received",13,muted)
     label(684,364,183,20,"Extra tickets",13,muted)
     field(478,390,187,"donated","0",8,true)
     field(684,390,187,"extra","0",6,true)
     button(478,438,186,34,"Set totals",function()
-        local name = G.identity(G.form.player)
-        if not name then return G.notice("Enter a character name.") end
-        local ok,err = G.credit(r,name,G.form.donated,G.form.extra)
+        local ok,err,name = G.credit(r,G.form.player,G.form.donated,G.form.extra)
         if not ok then return G.notice(err) end
         local _,earned = G.balance(r,name)
         G.person = name
         G.form.player,G.form.donated,G.form.extra = "","0","0"
-        G.changed(r,G.short(name) .. " now has " .. earned .. " tickets in total.")
+        local message = G.short(name) .. " now has " .. earned .. " tickets in total."
+        if G.regional and not name:find(" ") then
+            message = name.." • "..earned.." tickets. Host can place entries. Add a last name to link the player."
+        end
+        G.changed(r,message)
     end,"active")
     button(685,438,186,34,"View ledger",function() tab("Ledger") end)
     rect(478,489,394,1,border,"BORDER")
@@ -827,7 +849,7 @@ function G.show()
             hooksecurefunc(ChatFrameUtil,"InsertLink",function(link)
                 if not itemBox or not itemBox:IsVisible() or not itemBox:HasFocus()
                     or not G.form.picking or G.page~="Organize" or type(link)~="string" then return end
-                local id = link:match("|Hitem:(%d+)")
+                local id = linkID(link)
                 if id then addItem(id) end
             end)
         end

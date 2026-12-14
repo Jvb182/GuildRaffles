@@ -27,6 +27,29 @@ function G.guild()
     return id == G.guildID and name == G.guildName
 end
 
+-- Read only the current guild's cached roster. Incomplete or restricted
+-- member data must not turn a partial search into a unique match.
+local function rosterMatches(first)
+    local matches = {}
+    local id = C_Club.GetGuildClubId()
+    if C_Club.AreMembersReady and not C_Club.AreMembersReady(id) then return {} end
+    for _,member in ipairs(C_Club.GetClubMembers(id)) do
+        local info = C_Club.GetMemberInfo(id,member)
+        local raw = info and info.name
+        if (issecretvalue and issecretvalue(raw)) or not raw then return {} end
+        local name = G.identity(raw)
+        if not name then return {} end
+        if name:match("^(%S+) ")==first then matches[#matches+1]=name end
+    end
+    return matches
+end
+
+function G.rosterMatches(first)
+    if not G.guild() or not C_Club.GetClubMembers or not C_Club.GetMemberInfo then return {} end
+    local ok,matches = pcall(rosterMatches,first)
+    return ok and matches or {}
+end
+
 function G.guildUnavailable()
     if IsInGuild() then return "Waiting for WoW to identify your guild. Live sync is paused." end
     return "Join a guild to use live raffles. The demo works offline."

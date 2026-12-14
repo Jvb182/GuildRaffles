@@ -57,8 +57,9 @@ local function parse(host, text)
             assert(row[1] == "P" and #row >= 5 and #row <= 29)
             if r.phase == "draft" then assert(G.advance(r)) end
             local name = row[2]
-            assert(G.identity(name) == name and not r.people[name])
-            assert(G.credit(r, name, row[3], row[4]))
+            assert(G.ledgerName(name) == name and not r.people[name])
+            -- Replicate the host's exact ledger, independent of our local roster.
+            assert(G.credit(r, name, row[3], row[4], true))
             for j = 6, #row do
                 local index, mode, amount = row[j]:match("^(%d+)([hx])(%d+)$")
                 assert(G.bid(r, name, tonumber(index), amount, j-6, mode == "h"))

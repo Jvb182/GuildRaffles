@@ -702,3 +702,143 @@ do
     assert(not g.current and visibleText(guest,"Guild raffles"))
     print("PASS minimap attendee discovery, bid resume, 20/22 split, replacement, withdrawal and list")
 end
+
+do
+    local h,v=client("Hazel Brook"),client("Robin Vale")
+    local G=h.G
+    local roster={"Hazel Brook","Robin Vale-InternalRealm","Robin Vale","Robina Dawn"}
+    h.env.C_Club.GetClubMembers=function(id)
+        assert(id==101)
+        local members={}
+        for i in ipairs(roster) do members[i]=i end
+        return members
+    end
+    h.env.C_Club.GetMemberInfo=function(_,i) return {name=roster[i]} end
+    h.open("new")
+    h.click("Create draft")
+    local r=G.board()
+    assert(G.bundle(r,1,"Prizes",1,"Pets"))
+    local function enter(name,n)
+        h.type("player",name)
+        h.type("donated",tostring(n))
+        h.click("Set totals")
+    end
+    enter("   rOBin  ",210)
+    assert(G.person=="Robin Vale" and G.balance(r,v.G.me)==42 and not r.people.Robin)
+    enter("ROBIN",215)
+    assert(#G.names(r)==1 and G.balance(r,v.G.me)==43)
+    roster[#roster+1]="Robin Hearth"
+    local rev=r.rev
+    enter("Robin",100)
+    assert(r.rev==rev and G.message:find("last name") and G.form.donated=="100")
+    enter("robin   hearth",100)
+    assert(G.balance(r,"Robin Hearth")==20 and G.balance(r,v.G.me)==43)
+    enter("Hazel",40)
+    assert(G.balance(r,G.me)==8)
+    h.click("Open entries")
+    h.click("Confirm")
+    deliver(h,v)
+    v.open()
+    v.click("Open")
+    v.click("All")
+    v.click("Save entry")
+    deliver(v,h)
+    deliver(h,v)
+    assert(r.people[v.G.me].bids[1]==43 and not r.people["Robin Hearth"].bids[1])
+    print("PASS first-name roster match, ambiguity, full-name override and attendee bids")
+end
+
+do
+    local h,v=client("Hazel Brook"),client("Lark Field")
+    local G=h.G
+    h.env.C_Club.GetClubMembers=function() error("Roster unavailable") end
+    h.open("new")
+    h.click("Create draft")
+    local r=G.board()
+    assert(G.bundle(r,1,"Prizes",1,"Pets"))
+    h.type("player","lark")
+    h.type("donated","60")
+    h.click("Set totals")
+    assert(G.balance(r,"Lark")==12 and G.person=="Lark")
+    h.click("Open entries")
+    h.click("Confirm")
+    h.click("Ledger")
+    h.click("Place entries")
+    h.click("All")
+    h.click("Save entry")
+    deliver(h,v)
+    local key=G.key(r)
+    local remote=v.G.db.boards[key]
+    assert(remote.people.Lark.bids[1]==12 and remote.people.Lark.proxy[1])
+    assert(not G.identity("Lark") and not G.bid(r,v.G.me,1,0,1))
+    h.click("Ledger")
+    h.click("Edit credit")
+    h.type("player","Lark Field")
+    h.type("donated","5")
+    h.click("Set totals")
+    assert(r.people.Lark and not r.people[v.G.me],"failed edit moved tickets")
+    h.type("donated","70")
+    h.click("Set totals")
+    assert(not r.people.Lark and #G.names(r)==1 and G.balance(r,v.G.me)==2)
+    deliver(h,v)
+    remote=v.G.db.boards[key]
+    assert(remote.people[v.G.me].bids[1]==12 and remote.people[v.G.me].proxy[1])
+    assert(not remote.people.Lark and v.G.balance(remote,v.G.me)==2)
+    h.open("demo")
+    h.click("Organize")
+    h.type("player","brindle")
+    h.type("donated","400")
+    h.click("Set totals")
+    local left,earned,used=G.balance(G.demo,"Brindle Moonfaire")
+    assert(earned==80 and used==62 and left==18 and #G.names(G.demo)==6)
+    print("PASS first-name-only credits, proxy bids, safe surname addition, sync and demo lookup")
+end
+
+do
+    local m=client("Test Host")
+    local G=m.G
+    m.open("new")
+    m.click("Create draft")
+    m.type("prize","Herbs")
+    m.click("Add or edit linked items (0)")
+    local function box(key)
+        for _,f in ipairs(m.frames) do
+            if f.key==key and f:IsVisible() then return f end
+        end
+    end
+    local cleared=0
+    m.env.ClearCursor=function() cleared=cleared+1 end
+    local function drop(id,link)
+        m.env.GetCursorInfo=function() return "item",id,link end
+        local field=box("itemID")
+        field:GetScript("OnReceiveDrag")(field)
+    end
+    drop(3357,m.ItemLink(3357))
+    local items=G.form.items
+    assert(cleared==1 and items[1].id==3357 and items[1].qty==1)
+    m.type("quantity","100")
+    drop(nil,"|cffaaaaaa|Hitem:8831:0:0:0|h[Purple Lotus]|h|r")
+    assert(cleared==2 and #items==2 and items[2].id==8831 and items[2].qty==100)
+    assert(box("quantity"):GetText()=="1")
+    box("quantity"):SetText("25") -- text displayed before a user-change callback
+    drop(8831)
+    assert(cleared==3 and #items==2 and items[2].qty==125)
+    m.type("quantity","0")
+    drop(8831)
+    assert(cleared==3 and G.message:find("quantity") and items[2].qty==125)
+    m.type("quantity","5")
+    drop(nil,nil)
+    assert(cleared==3 and G.message:find("item") and value(m,"quantity")=="5")
+    drop(0,"item:8831:0")
+    assert(cleared==4 and #items==2 and items[2].qty==130)
+    local idBox=box("itemID")
+    m.env.GetCursorInfo=function() return "item","|Hitem:8831|h[Purple Lotus]|h" end
+    idBox:GetScript("OnMouseDown")(idBox,"LeftButton")
+    assert(cleared==5 and items[2].qty==131)
+    m.click("Done")
+    assert(not idBox:GetScript("OnMouseDown") and not idBox:GetScript("OnReceiveDrag"))
+    m.click("Add bundle")
+    local saved=G.board().bundles[1].items
+    assert(saved[1].id==3357 and saved[1].qty==1 and saved[2].id==8831 and saved[2].qty==131)
+    print("PASS repeated herb drops, cursor link fallback, displayed quantity, error recovery and saved bundle")
+end

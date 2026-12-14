@@ -18,7 +18,7 @@ Type `/guilddraw demo`. You have 42 tickets. Try 20 on Feathers & fur and **All*
 
 ## How the guild shares a board
 
-**Everyone on a live board needs GuildDraw 0.1.2 or later.** This build uses WoW's guild club ID to separate saved boards and to check every sync message. Older versions cannot join these raffles. If WoW hasn't supplied your guild ID yet, live sync waits. You can still practice with `/guilddraw demo`.
+**Use GuildDraw 0.1.4 or later on every character for raffles with first-name-only credits.** Versions 0.1.2 and 0.1.3 can only read boards with full character names. GuildDraw uses WoW's guild club ID to separate saved boards and check every sync message. If WoW hasn't supplied your guild ID yet, live sync waits. You can still practice with `/guilddraw demo`.
 
 Boards from 0.1.0 and 0.1.1 only stored a guild name. GuildDraw keeps those saves separate and never publishes them automatically. If you were testing a raffle on an older version, recreate it on the new version before taking live entries.
 
@@ -32,11 +32,17 @@ If the host disconnects, you can still inspect your last saved copy. When the sa
 
 1. The organizer types `/guilddraw new`, names the raffle, and chooses an item and how many earn one ticket. One host character owns the raffle. Stay online on that character during the event.
 2. In **Organize**, name a bundle and choose a category. Open **Add or edit linked items**, set the quantity, and drag a bag item onto **Item ID** or focus the field and Shift-click a link. You can also enter a numeric item ID and click **Add item**. Select **Done**, enter any prize notes, then **Add bundle**. Review your bundles before opening.
-3. Check donations in your mailbox or trades. Enter the player's full character name, cumulative donated units, and any extra tickets, then **Set totals**. For example, at five cloth per ticket, 42 cloth earns eight tickets. Set the new total to 45 when three more arrive. **Ledger → Edit credit** loads the old totals. GuildDraw never collects mail, transfers items, or delivers prizes.
+3. Check donations in your mailbox or trades. Enter the player's **first name or first and last name**, cumulative donated units, and any extra tickets, then **Set totals**. For example, at five cloth per ticket, 42 cloth earns eight tickets. Set the new total to 45 when three more arrive. **Ledger → Edit credit** loads the old totals. GuildDraw never collects mail, transfers items, or delivers prizes.
 4. Click **Open entries** and confirm. Guildmates with the addon type `/guilddraw` and select your board. **Refresh** requests a new copy. The ledger and all bids are visible to the guild. For someone without the addon, choose **Ledger → their name → Place entries** and save their choices. An asterisk marks host-entered bids.
 5. Each player sets their desired total on each bundle. Save zero to withdraw. Wait for confirmation before moving to another bundle. Everyone can inspect each player's credits, unspent tickets, bids and per-bundle odds.
 6. Confirm everyone sees the same revision and totals. Lock entries once. The board assigns consecutive ticket ranges in character-name order. The host clicks **Draw winner** per bundle. A single entry wins automatically. Empty bundles are skipped. Each bundle is independent, so the same player can win twice.
 7. Live draws use the host's WoW roll from 1 to the number of tickets. GuildDraw sends the winning number and everyone computes the winner from the ledger. Group up to witness the original system roll in chat. The addon trusts the host's client and the host's donation records. Distribute prizes manually.
+
+## Names and donations
+
+Enter `Robin` and GuildDraw looks for a match in this raffle and the available guild roster. If two players share that first name, enter `Robin Vale` to choose one. Check the confirmation for the name credited.
+
+If there's no match, the host can still credit `Robin` and use **Ledger → Place entries**. To let Robin place their own entries, open **Ledger → Edit credit**, add the surname and click **Set totals**. The existing bids carry over.
 
 ## Testing notes
 
