@@ -6,6 +6,14 @@ One WoW Forever addon for the raffle host and the guild. Extract the ZIP into `W
 
 Type `/guilddraw demo`. You have 42 tickets. Try 20 on Feathers & fur and **All** on Enchanting essentials. Click **Save entry** after each choice. Check **Ledger**, then **Organize → Lock entries → Confirm**. Click **Draw winner** on each bundle. Demo draws use local random numbers. **Reset demo** starts over.
 
+## How the guild shares a board
+
+Everyone installs the same addon. The character who creates the raffle is its host. The host's copy keeps the official ledger. WoW carries GuildDraw messages through the guild channel without putting them in normal chat. There is no separate website or server to set up.
+
+For example, if you have 42 tickets and save 20 on Pets, your addon requests that total. The host checks your character, balance and last entry change. Once accepted, the host sends the updated board to the guild. Everyone can see your 20 tickets, and you have 22 left. Wait for **Entry confirmed** before treating an entry as final.
+
+If the host disconnects, you can still inspect your last saved copy. When the same host character returns, click **Refresh** and check the ledger before trying again. The host should leave time for everyone to see the results before starting a new raffle. A successful send cannot guarantee that every guildmate received it.
+
 ## Run your guild raffle
 
 1. The organizer types `/guilddraw new`, names the raffle, and chooses an item and how many earn one ticket. One host character owns the raffle. Stay online on that character during the event.

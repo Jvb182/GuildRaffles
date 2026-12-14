@@ -27,18 +27,25 @@ local function client(name, saved)
     local render = G.render
     G.render = function()
         render()
-        local controls = {}
+        local controls, visual = {}, {}
+        local function check(set, x,y,right,bottom,name)
+            assert(x>=0 and y>=59 and right<=920 and bottom<=584,"outside board: "..name)
+            for _,box in ipairs(set) do
+                assert(x>=box.right or y>=box.bottom or right<=box.x or bottom<=box.y,
+                    "overlap: "..box.name.." and "..name)
+            end
+            set[#set+1]={x=x,y=y,right=right,bottom=bottom,name=name}
+        end
         for _,f in ipairs(m.frames) do
-            if f:IsVisible() and (f.caption or f.data) then
+            if f:IsVisible() and (f.caption or f.data or f._type=="FontString") then
                 local anchor,_,_,x,y = f:GetPoint()
                 if anchor == "TOPLEFT" then
                     y = -y
                     local right,bottom = x+f:GetWidth(),y+f:GetHeight()
-                    assert(x>=0 and y>=59 and right<=920 and bottom<=584,"control outside board")
-                    for _,box in ipairs(controls) do
-                        assert(x>=box.right or y>=box.bottom or right<=box.x or bottom<=box.y,"overlapping controls")
-                    end
-                    controls[#controls+1]={x=x,y=y,right=right,bottom=bottom}
+                    local name=tostring(f.caption and f.caption:GetText() or f.key or f:GetText())
+                    if f.caption or f.data then check(controls,x,y,right,bottom,name) end
+                    -- Transparent click targets intentionally contain labels.
+                    if not f.caption or name~="" then check(visual,x,y,right,bottom,name) end
                 end
             end
         end
@@ -77,6 +84,62 @@ local function deliver(source, dest)
     source.sent = {}
 end
 
+local function visibleText(m, text)
+    for _,f in ipairs(m.frames) do
+        if f:IsVisible() and f._type=="FontString" and f:GetText()==text then return true end
+    end
+    return false
+end
+
+-- A failed first input used to strand every remaining lobby/ledger control.
+local forms = client("Robin Hearth")
+forms.open()
+local makeFrame = forms.env.CreateFrame
+forms.env.CreateFrame = function(kind,...)
+    if kind=="EditBox" then error("injected input failure") end
+    return makeFrame(kind,...)
+end
+local ok,problem = pcall(forms.click,"New raffle")
+assert(not ok and problem:find("injected input failure"))
+assert(not visibleText(forms,"Open demo") and not visibleText(forms,"Try a practice draw"),
+    "old lobby survived interrupted New raffle render")
+forms.env.CreateFrame = makeFrame
+forms.G.render()
+assert(visibleText(forms,"Create draft") and visibleText(forms,"Units per ticket"))
+forms.open("demo")
+for pass=1,3 do
+    forms.click("Ledger")
+    forms.click("Edit credit")
+    assert(not visibleText(forms,"Place entries") and not visibleText(forms,"BUNDLE ENTRIES"))
+    assert(visibleText(forms,"Record donations") and visibleText(forms,"Set totals"))
+    assert(forms.G.form.player=="Robin Hearth" and forms.G.form.donated=="210")
+    forms.type("extra",tostring(pass))
+    forms.click("Set totals")
+    assert(forms.G.balance(forms.G.board(),forms.G.me)==42+pass)
+    forms.click("View ledger")
+    assert(not visibleText(forms,"Record donations") and not visibleText(forms,"Set totals"))
+    forms.click("Bundles")
+    assert(visibleText(forms,"Save entry") and visibleText(forms,"Feathers & fur"))
+    assert(not visibleText(forms,"No tickets placed yet.") and not visibleText(forms,"BUNDLE ENTRIES"))
+end
+print("PASS interrupted New raffle, clean Ledger to Edit credit transitions and saved totals")
+
+local itemClient=client("Rowan Twig")
+local itemAPI=itemClient.env.C_Item
+local readItem=itemAPI.GetItemInfo
+itemClient.open("demo")
+itemAPI.GetItemInfo=function() error("injected item failure") end
+assert(not pcall(itemClient.click,"All items (2)"))
+assert(not visibleText(itemClient,"Save entry") and not visibleText(itemClient,"Back to entries"))
+itemAPI.GetItemInfo=readItem
+itemClient.Advance(6)
+itemClient.items[8492]={name="Macaw",cached=false}
+itemClient.G.render()
+itemClient.Advance(1)
+assert(visibleText(itemClient,"Macaw"))
+assert(#itemClient.sent==0)
+print("PASS interrupted item view cleanup and retry after missing item data")
+
 local solo = client("Shimmer")
 solo.open("demo")
 solo.click("All")
@@ -97,6 +160,7 @@ for i=1,5 do
 end
 assert(solo.G.demo.phase=="done")
 solo.click("Organize")
+solo.click("<  Raffles")
 solo.Advance(20)
 assert(#solo.sent==0)
 print("PASS demo, controls, all draws and local isolation")
@@ -298,3 +362,120 @@ assert(not regional.bundles[1].roll)
 host.Fire("CHAT_MSG_SYSTEM","Robin Hearth rolls 8 (1-12)")
 assert(host.G.winner(regional,1)=="Robin Vale")
 print("PASS two-part Forever names, same first names, internal realm suffixes and roll ownership")
+
+local organizer, visitor = client("River Birch"), client("Summer Sun")
+local H,V = organizer.G,visitor.G
+organizer.open("new")
+organizer.click("Create draft")
+local board = H.board()
+organizer.type("prize","Pets")
+organizer.type("contents","Choose a pet")
+organizer.click("Add bundle")
+organizer.type("prize","Herbs")
+organizer.click("Add or edit linked items (0)")
+organizer.type("itemID","2447")
+organizer.click("Add item")
+organizer.click("Open entries")
+organizer.click("Confirm")
+assert(board.phase=="draft" and H.form.items[1].id==2447)
+organizer.click("Done")
+organizer.click("Bundles")
+organizer.click("Edit")
+assert(H.page=="Bundles" and H.form.prize=="Herbs")
+organizer.click("Organize")
+organizer.click("Add bundle")
+organizer.type("player",V.me)
+organizer.type("donated","210")
+organizer.click("Open entries")
+organizer.click("Confirm")
+assert(board.phase=="draft" and H.form.player==V.me)
+organizer.click("Set totals")
+organizer.click("Open entries")
+organizer.click("Confirm")
+assert(board.phase=="open" and #board.bundles==2)
+deliver(organizer,visitor)
+visitor.open()
+visitor.click("Open")
+local function value(m,key)
+    for _,f in ipairs(m.frames) do
+        if f:IsVisible() and f.key==key then return f:GetText() end
+    end
+end
+local fieldKey=V.me..":1"
+assert(value(visitor,fieldKey)=="0")
+organizer.click("Ledger")
+organizer.click("Place entries")
+organizer.type(fieldKey,"21")
+organizer.click("Save entry")
+deliver(organizer,visitor)
+assert(value(visitor,fieldKey)=="21","stale default after host proxy")
+visitor.type(fieldKey,"10")
+organizer.type(fieldKey,"22")
+organizer.click("Save entry")
+deliver(organizer,visitor)
+assert(value(visitor,fieldKey)=="22","stale edit after host proxy")
+organizer.click("Organize")
+organizer.type("player",V.me)
+organizer.type("extra","2")
+organizer.click("Lock entries")
+organizer.click("Confirm")
+assert(board.phase=="open" and H.form.extra=="2")
+organizer.click("Clear form")
+organizer.click("Lock entries")
+visitor.click("Save entry")
+deliver(visitor,organizer)
+assert(not H.confirm and board.people[V.me].bids[1]==22)
+deliver(organizer,visitor)
+assert(not V.pending and value(visitor,fieldKey)=="22")
+print("PASS unsaved prizes and credits, proxy updates, refreshed confirmation after a late bid")
+
+organizer.click("Lock entries")
+organizer.click("Confirm")
+deliver(organizer,visitor)
+organizer.click("Draw winner")
+organizer.Fire("CHAT_MSG_SYSTEM","River Birch rolls 5 (1-22)")
+assert(board.phase=="done")
+organizer.open("new")
+organizer.click("Create draft")
+assert(H.db.hosted==H.key(board) and H.page=="Create")
+deliver(organizer,visitor)
+assert(V.board().phase=="done" and V.winner(V.board(),1)==V.me)
+organizer.click("Create draft")
+assert(H.board().phase=="draft" and H.db.hosted~=H.key(board))
+print("PASS final winner is sent before the next draft can replace the host board")
+
+local large = H.board()
+for i=1,24 do assert(H.bundle(large,i,"Prize "..i,1,string.rep("x",200))) end
+for i=1,200 do
+    local name=i==1 and V.me or "Guest "..string.char(65+math.floor(i/26),65+i%26).."brook"
+    assert(H.credit(large,name,500,0))
+end
+assert(H.advance(large))
+for name in pairs(large.people) do
+    for i=1,24 do assert(H.bid(large,name,i,1,i-1)) end
+end
+H.changed(large)
+local function stream()
+    organizer.Advance(75)
+    assert(#organizer.sent>100)
+    for _,packet in ipairs(organizer.sent) do
+        visitor.Advance(.18)
+        visitor.Fire("CHAT_MSG_ADDON",packet.prefix,packet.text,packet.channel,H.me)
+    end
+    organizer.sent={}
+end
+stream()
+V.go(H.key(large))
+visitor.type(fieldKey,"25")
+visitor.click("Save entry")
+assert(V.pending)
+deliver(visitor,organizer)
+stream()
+assert(not V.pending and V.message:find("Entry confirmed") and value(visitor,fieldKey)=="25")
+assert(V.balance(V.board(),V.me)==52)
+print("PASS 200 players across 24 bundles, slow confirmation during a large guild transfer")
+visitor.click("Save entry")
+assert(visibleText(visitor,"Waiting for host…"))
+visitor.Advance(19)
+assert(not V.pending and visibleText(visitor,"Save entry") and V.message:find("unconfirmed"))
+print("PASS disconnected host timeout and retry controls")

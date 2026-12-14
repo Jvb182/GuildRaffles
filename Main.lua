@@ -45,18 +45,26 @@ function G.notice(text)
 end
 
 function G.go(key, page)
+    local leavingDemo = G.current == "demo"
     G.current, G.page, G.index = key, page or "Bundles", 1
     G.inspect, G.person = nil,nil
     G.amounts, G.proxy, G.offsets, G.form, G.confirm = {}, nil, {}, {}, nil
     G.notice("")
     G.render()
-    if G.visible() and (not key and not page or (key ~= "demo" and G.board() and G.board().host ~= G.me)) then
-        if G.guild() then G.discover() end
-    end
+    local list = not key and not page and not leavingDemo
+    local visiting = key ~= "demo" and G.board() and G.board().host ~= G.me
+    if (list or visiting) and G.visible() and G.guild() then G.discover() end
 end
 
 function G.changed(r, info)
     r.rev = r.rev + 1
+    if G.board() == r and G.confirm then
+        G.confirm = nil
+        G.notice("The raffle changed. Review the new totals before confirming.")
+    end
+    if r.id ~= "demo" and (r.phase == "done" or r.phase == "cancelled") then
+        G.db.finalKey = G.key(r)
+    end
     if r.id ~= "demo" and r.phase ~= "draft" then G.publish() end
     if info then G.notice(info) end
     if G.current == G.key(r) or r.id == "demo" or not G.current then G.render() end
@@ -67,6 +75,10 @@ function G.create(title, unit, rate)
     local existing = G.db.boards[G.db.hosted]
     if existing and existing.phase ~= "done" and existing.phase ~= "cancelled" then
         return G.notice("Finish your current raffle first. You can resume it from Raffles.")
+    end
+    if existing and G.db.finalKey == G.db.hosted then
+        G.publish()
+        return G.notice("Sharing the previous raffle's final ledger. Try Create draft again in a moment.")
     end
     local id = tostring(GetServerTime()) .. string.format("%04d", math.random(0,9999))
     local r, err = G.new(title, unit, rate, id)
@@ -87,6 +99,7 @@ local function changeGuild()
     local key = name or ""
     GuildDrawDB[key] = GuildDrawDB[key] or { boards = {}, order = {} }
     G.db, G.guildName = GuildDrawDB[key], name
+    G.resetNetwork()
     G.seen, G.pending, G.rolling = {}, nil, nil
     if G.current ~= "demo" then G.go(nil) end
     local hosted = G.db.boards[G.db.hosted]

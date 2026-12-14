@@ -104,6 +104,10 @@ end
 
 local sending, dirty, nextPublish, serial = nil, false, 0, 0
 local inbox, lastRequest = {}, -10
+function G.resetNetwork()
+    sending, dirty, nextPublish = nil, false, 0
+    inbox, lastRequest = {}, -10
+end
 local function send(message)
     if not G.guild() then return false end
     local ok, code = pcall(C_ChatInfo.SendAddonMessage, prefix, message, "GUILD")
@@ -130,7 +134,8 @@ function G.submit(r, index, amount)
     end
     local message = table.concat({ "E", r.host, r.id, index, amount, p.seq }, "^")
     if not send(message) then return G.notice("Could not send your entry. Try Refresh.") end
-    G.pending = { key = G.key(r), seq = p.seq, index = index, amount = amount, untilTime = GetTime()+18 }
+    G.pending = { key = G.key(r), host = r.host, seq = p.seq, index = index,
+        amount = amount, untilTime = GetTime()+18, deadline = GetTime()+180 }
     G.notice("Waiting for host confirmation…")
 end
 
@@ -154,6 +159,7 @@ local function receiveBoard(sender, packed)
             G.pending = nil
             G.notice("Entries closed. Check the final ledger.")
         end
+        if not G.pending and G.current and G.current ~= key then G.render() end
     end
     if G.current == key or not G.current then G.render() end
 end
@@ -191,6 +197,11 @@ function G.receive(tag, text, channel, sender)
     if packet.size ~= total or packet.parts[part] then return end
     packet.parts[part] = chunk
     packet.left = packet.left - 1
+    -- A large snapshot can take over a minute, even without retries.
+    local pending = G.pending
+    if pending and pending.host == sender then
+        pending.untilTime = math.min(pending.deadline, GetTime()+18)
+    end
     if packet.left == 0 then
         inbox[sender] = nil
         receiveBoard(sender, table.concat(packet.parts))
@@ -220,7 +231,8 @@ function G.networkTick()
     if G.pending and now > G.pending.untilTime then
         G.pending = nil
         G.notice("Entry unconfirmed. Refresh and check the ledger before trying again.")
-        G.discover()
+        G.render()
+        if G.current ~= "demo" then G.discover() end
     end
     if not (dirty or sending) or not G.db or not G.guild() then return end
     local r = G.db.boards[G.db.hosted]
@@ -242,6 +254,10 @@ function G.networkTick()
     if send(message) then
         sending.i, sending.failures = i + 1, 0
         if i == sending.count then
+            if (sending.phase=="done" or sending.phase=="cancelled") and G.db.finalKey==G.key(sending.board) then
+                G.db.finalKey = nil
+                if G.page=="Create" then G.notice("Final ledger sent. You can create the next draft.") end
+            end
             if sending.phase=="locked" and not G.sharedLock[sending.board] then
                 G.sharedLock[sending.board] = true
                 if G.board()==sending.board then G.notice("Locked ledger sent. Ready to draw.") end
