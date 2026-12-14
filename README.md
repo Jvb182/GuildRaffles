@@ -31,12 +31,18 @@ If the host disconnects, you can still inspect your last saved copy. When the sa
 ## Run your guild raffle
 
 1. The organizer types `/guilddraw new`, names the raffle, and chooses an item and how many earn one ticket. One host character owns the raffle. Stay online on that character during the event.
-2. In **Organize**, name a bundle and choose a category. Open **Add or edit linked items**, set the quantity, and drag a bag item onto **Item ID** or focus the field and Shift-click a link. You can also enter a numeric item ID and click **Add item**. Select **Done**, enter any prize notes, then **Add bundle**. Review your bundles before opening.
+2. In **Organize**, name a bundle and choose a category. Click **Add items** to open the item list on the right. Set **Add qty** and drag a bag item onto **Item ID**, or click the field and Shift-click an item. You can also type an ID and click **Add item**. Add any prize notes on the left, then click **Add bundle**.
 3. Check donations in your mailbox or trades. Enter the player's **first name or first and last name**, cumulative donated units, and any extra tickets, then **Set totals**. For example, at five cloth per ticket, 42 cloth earns eight tickets. Set the new total to 45 when three more arrive. **Ledger → Edit credit** loads the old totals. GuildDraw never collects mail, transfers items, or delivers prizes.
 4. Click **Open entries** and confirm. Guildmates with the addon type `/guilddraw` and select your board. **Refresh** requests a new copy. The ledger and all bids are visible to the guild. For someone without the addon, choose **Ledger → their name → Place entries** and save their choices. An asterisk marks host-entered bids.
 5. Each player sets their desired total on each bundle. Save zero to withdraw. Wait for confirmation before moving to another bundle. Everyone can inspect each player's credits, unspent tickets, bids and per-bundle odds.
 6. Confirm everyone sees the same revision and totals. Lock entries once. The board assigns consecutive ticket ranges in character-name order. The host clicks **Draw winner** per bundle. A single entry wins automatically. Empty bundles are skipped. Each bundle is independent, so the same player can win twice.
 7. Live draws use the host's WoW roll from 1 to the number of tickets. GuildDraw sends the winning number and everyone computes the winner from the ledger. Group up to witness the original system roll in chat. The addon trusts the host's client and the host's donation records. Distribute prizes manually.
+
+## Change an item quantity
+
+While the raffle is a draft, choose **Bundles → select a bundle → Edit**. In the **Total** box beside the item, type the exact amount or click **−** or **+**. To change Liferoot from 1 to 100, type `100` and click **Save bundle**. Dragging Liferoot in again adds more to the current total. The **X** removes that item.
+
+For a new bundle, use the same controls and click **Add bundle**. **Close items** takes you back to donations without saving the bundle. Opening entries locks the prize list.
 
 ## Names and donations
 

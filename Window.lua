@@ -3,6 +3,7 @@ local W, H = 920, 622
 local win, content
 local ink, panel, surface, border = "11121e", "191b2b", "24273c", "353850"
 local white, muted, gold, mint, lilac = "f5f3fc", "a6abc6", "ffcc74", "75e1be", "b7a3ff"
+local coral = "ff968e"
 local categoryColor = { "85deca", "eea3d0", "e8bd7b", "a9bafe" }
 local categoryIcon = { "INV_Box_PetCarrier_01", "INV_Shirt_03", "Trade_LeatherWorking", "INV_Misc_Gift_02" }
 local function rgb(hex)
@@ -111,11 +112,15 @@ local function field(x,y,w,key,default,limit,numeric,tableRef)
         f:SetScript("OnEditFocusGained",function(self) self:HighlightText() end)
         f:SetScript("OnEditFocusLost",function(self) self:HighlightText(0,0) end)
         f:SetScript("OnTextChanged",function(self,user)
-            if user then self.data[self.key] = self:GetText() end
+            if user then
+                self.data[self.key] = self:GetText()
+                if self.afterEdit then self.afterEdit() end
+            end
         end)
         return f
     end)
-    rect(x-1,y-1,w+2,34,border,"BORDER")
+    local invalid = G.form.invalidField==key
+    rect(x-1,y-1,w+2,34,invalid and coral or border,"BORDER")
     rect(x,y,w,32,"101220","ARTWORK")
     place(edit,x,y,w,32)
     if edit.key ~= key or edit.data ~= data then edit:ClearFocus() end
@@ -123,11 +128,23 @@ local function field(x,y,w,key,default,limit,numeric,tableRef)
         edit:SetScript("OnReceiveDrag",nil)
         edit:SetScript("OnMouseDown",nil)
     end
-    edit.data, edit.key = data, key
+    edit.data, edit.key, edit.afterEdit = data, key, nil
     edit:SetMaxLetters(limit or 50)
     local value = data[key] or tostring(default or "")
     if not tableRef then data[key] = value end
     if edit:GetText() ~= value then edit:SetText(value); edit:SetCursorPosition(0) end
+    if invalid then
+        edit.afterEdit = function()
+            G.form.invalidField, G.form.bundleError = nil,nil
+            G.notice("")
+            G.render()
+        end
+        if G.form.focusError then
+            G.form.focusError = nil
+            edit:SetFocus()
+            edit:HighlightText()
+        end
+    end
     return edit
 end
 
@@ -231,6 +248,8 @@ local function prizeChanged(r)
     if not b then return f.items and #f.items>0 end
     if f.category ~= b.category or #f.items ~= #b.items then return true end
     for i,item in ipairs(f.items) do
+        local pending = f.totals and f.totals["total:"..item.id]
+        if pending and tonumber(pending)~=item.qty then return true end
         if item.id ~= b.items[i].id or item.qty ~= b.items[i].qty then return true end
     end
     return false
@@ -344,12 +363,12 @@ function G.itemLoaded(id, success)
     if success then G.render() end
 end
 
-local function itemRow(x,y,width,item,size)
+local function itemRow(x,y,width,item,size,editable)
     local name,_,color = itemInfo(item.id)
     local reference = "item:" .. item.id
     icon(x,y+2,size,C_Item.GetItemIconByID(item.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
-    label(x+size+8,y,width-size-67,size+4,name,13,color)
-    label(x+width-58,y,56,size+4,"×" .. item.qty,13,gold,"RIGHT")
+    label(x+size+8,y,width-size-(editable and 8 or 67),size+4,name,13,color)
+    if not editable then label(x+width-58,y,56,size+4,"×" .. item.qty,13,gold,"RIGHT") end
     local target = button(x,y,width,size+4,"",function()
         local _,link = itemInfo(item.id)
         if IsShiftKeyDown() and not (G.form.picking and G.page=="Organize") then
@@ -531,9 +550,11 @@ local function ledger(r)
     end
 end
 
-local function editBundle(i, b)
+local function resetBundle(i, b)
     local form = G.form
-    form.picking, form.itemID, form.quantity, G.confirm = nil, "", "1", nil
+    form.totals,form.invalidField,form.bundleError,form.focusError = {},nil,nil,nil
+    form.savedTitle = nil
+    form.picking, form.itemID, form.quantity, G.confirm = b and #b.items>0, "", "1", nil
     G.offsets.editItems = 1
     form.editing = i
     form.prize = b and b.title or ""
@@ -543,29 +564,66 @@ local function editBundle(i, b)
     if b then
         for i,item in ipairs(b.items) do form.items[i] = {id=item.id,qty=item.qty} end
     end
-    G.render()
 end
 
 local itemBox, quantityBox
+local rowsPerPage = 4
+local function bundleError(key,message)
+    G.form.invalidField,G.form.bundleError,G.form.focusError = key,message,true
+    G.notice(message)
+    G.render()
+end
+
+-- Keep partially typed totals separate from both the saved bundle and the
+-- "Add qty" input. Check every page before applying changes to the draft.
+local function applyTotals(form)
+    for i,item in ipairs(form.items) do
+        local key = "total:"..item.id
+        local n = G.number(form.totals[key] or item.qty,9999)
+        if not n or n==0 then
+            G.offsets.editItems = math.ceil(i/rowsPerPage)
+            bundleError(key,"Enter a total from 1 to 9,999.")
+            return false
+        end
+    end
+    for _,item in ipairs(form.items) do
+        local key = "total:"..item.id
+        item.qty = tonumber(form.totals[key]) or item.qty
+        form.totals[key] = nil
+    end
+    return true
+end
+
+local function finishItems(form)
+    if not form.picking then return true end
+    if form.itemID~="" then
+        bundleError("itemID","Add this item or clear Item ID.")
+        return false
+    end
+    return applyTotals(form)
+end
+
 local function addItem(id)
     local form = G.form
     -- The visible edit can be ahead of the saved value while it has focus.
     local qty = G.number(quantityBox:GetText(),9999)
     id = G.number(id,9999999)
-    if not id or id==0 then return G.notice("Enter a valid item ID or drag an item from your bags.") end
-    if not qty or qty==0 then return G.notice("Enter a quantity from 1 to 9,999, then add the item again.") end
-    local target
-    for _,item in ipairs(form.items) do if item.id==id then target=item end end
+    if not id or id==0 then return bundleError("itemID","Enter an item ID or drag an item from your bags.") end
+    if not qty or qty==0 then return bundleError("quantity","Enter a quantity from 1 to 9,999.") end
+    if not applyTotals(form) then return end
+    local target,position
+    for i,item in ipairs(form.items) do if item.id==id then target,position=item,i end end
     if not target then
         if #form.items >= 12 then return G.notice("Up to 12 different items per bundle.") end
         target = { id=id,qty=0 }
         table.insert(form.items,target)
     end
-    if target.qty+qty > 9999 then return G.notice("Up to 9,999 of each item.") end
+    if target.qty+qty > 9999 then return bundleError("quantity","This would exceed 9,999 of that item.") end
     target.qty = target.qty+qty
     form.quantity, form.itemID = "1",""
-    G.offsets.editItems = math.ceil(#form.items/5)
-    G.notice("Item added. Finish the list and save the bundle.")
+    form.invalidField,form.bundleError,form.focusError = nil,nil,nil
+    G.offsets.editItems = math.ceil((position or #form.items)/rowsPerPage)
+    G.notice("Item added. Change the total beside its name, then save the bundle.")
     G.render()
     return true
 end
@@ -588,70 +646,135 @@ local function dragItem()
 end
 
 local function itemEditor(form)
-    label(47,209,207,25,"Bundle items",18)
-    button(316,206,99,30,"Done",function()
-        if form.itemID~="" then return G.notice("Click Add item or clear Item ID first.") end
+    label(478,208,235,25,"Bundle items",18)
+    button(736,206,135,30,"Close items",function()
+        if not finishItems(form) then return end
         form.picking=nil
+        G.notice("Items ready. Save the bundle to keep your changes.")
         G.render()
     end,"active")
-    label(47,243,365,48,"Set quantity, then drag an item into Item ID or focus it and Shift-click an item. You can also type an ID.",13,muted,"LEFT",true)
-    label(47,297,150,18,"Item ID",12,muted)
-    label(206,297,74,18,"Quantity",12,muted)
-    itemBox = field(47,321,145,"itemID","",7,true)
+    local itemError = form.invalidField and (form.invalidField=="itemID" or form.invalidField=="quantity" or form.invalidField:match("^total:"))
+    label(478,239,394,39,itemError and form.bundleError or "Drag onto Item ID or click it and Shift-click a bag item. Edit existing totals below.",13,itemError and coral or muted,"LEFT",true)
+    label(478,282,154,18,"Item ID",12,muted)
+    label(648,282,98,18,"Add qty",12,muted)
+    itemBox = field(478,304,157,"itemID","",7,true)
     itemBox:SetScript("OnReceiveDrag",dragItem)
     itemBox:SetScript("OnMouseDown",function(_,mouse)
         if mouse=="LeftButton" then dragItem() end
     end)
-    quantityBox = field(206,321,90,"quantity","1",4,true)
-    button(309,321,106,32,"Add item",function() addItem(itemBox:GetText()) end,"gold")
-    local first = page("editItems",#form.items,5,301,538)
-    for i=1,5 do
+    quantityBox = field(648,304,92,"quantity","1",4,true)
+    button(753,304,118,32,"Add item",function() addItem(itemBox:GetText()) end,"active")
+    rect(478,347,393,1,border,"BORDER")
+    label(478,352,209,20,"IN BUNDLE    "..#form.items.." / 12",12,lilac)
+    label(692,352,134,20,"TOTAL",12,gold,"CENTER")
+    local first = page("editItems",#form.items,rowsPerPage,757,540)
+    if #form.items==0 then
+        label(478,396,393,76,"No items yet. Add your first prize above.",14,muted,"CENTER",true)
+    end
+    for i=1,rowsPerPage do
         local index = first+i
         local item = form.items[index]
         if item then
-            local y = 368+(i-1)*33
-            itemRow(47,y,325,item,23)
-            button(384,y,31,26,"X",function() table.remove(form.items,index); G.render() end,"red")
+            local y = 377+(i-1)*40
+            local key = "total:"..item.id
+            itemRow(478,y+2,206,item,24,true)
+            local total = field(727,y,64,key,item.qty,4,true,form.totals)
+            local function step(delta)
+                local n = (tonumber(total:GetText()) or 0)+delta
+                form.totals[key] = tostring(math.max(1,math.min(9999,n)))
+                if form.invalidField==key then form.invalidField,form.bundleError=nil,nil; G.notice("") end
+                G.render()
+            end
+            button(692,y+1,29,30,"-",function() step(-1) end)
+            button(797,y+1,29,30,"+",function() step(1) end)
+            button(840,y+1,31,30,"X",function()
+                form.totals[key] = nil
+                table.remove(form.items,index)
+                if form.invalidField==key then form.invalidField,form.bundleError=nil,nil; G.notice("") end
+                G.render()
+            end,"red")
         end
     end
-    label(47,538,210,24,#form.items .. " of 12 item slots",12,muted)
+    label(478,538,272,26,"Type a total or use − and +.",12,muted)
 end
 
 local function editor(r)
     local form = G.form
     form.items = form.items or {}
-    if form.picking then return itemEditor(form) end
+    form.totals = form.totals or {}
     local index = form.editing
-    label(47,208,386,25,index and ("Edit bundle " .. index) or "Add a bundle",18)
-    label(47,244,338,20,"Bundle name",13,muted)
-    field(47,269,368,"prize","",45)
+    label(47,208,210,25,index and ("Edit bundle " .. index) or "New bundle",18)
+    if #r.bundles>0 then
+        button(263,205,152,29,"View bundles ("..#r.bundles..")",function() showBundle(G.index) end)
+    end
+    local nameError = form.invalidField=="prize"
+    label(47,239,113,19,"Bundle name",13,white)
+    label(161,239,254,19,nameError and form.bundleError or "Required  •  e.g. Herbalist's kit",12,nameError and coral or gold,"RIGHT")
+    field(47,263,368,"prize","",45)
     for i,name in ipairs(G.types) do
         local widths, positions = {62,99,119,70}, {47,115,220,345}
-        button(positions[i],313,widths[i],29,name,function() form.category=i; G.render() end,
+        button(positions[i],306,widths[i],29,name,function() form.category=i; G.render() end,
             (form.category or 1)==i and "active" or nil)
     end
-    button(47,355,368,33,"Add or edit linked items (" .. #form.items .. ")",function()
-        form.picking=true
+    if form.picking then
+        label(47,347,368,32,index and "Edit totals, then click Save bundle." or "Add items, then click Add bundle.",14,lilac)
+    else
+        button(47,347,368,32,#form.items==0 and "Add items" or "Edit items ("..#form.items..")",function()
+            form.picking,form.savedTitle,G.confirm = true,nil,nil
+            G.notice("")
+            G.render()
+        end,"active")
+    end
+    local rewardError = form.invalidField=="contents"
+    if rewardError then
+        label(47,384,368,26,form.bundleError,13,coral)
+    elseif form.picking then
+        label(47,384,368,26,#form.items.." of 12 item slots used",13,muted)
+    elseif #form.items>0 then
+        local more = #form.items>1
+        itemRow(47,384,more and 276 or 368,form.items[1],22)
+        if more then label(325,384,90,26,"+"..(#form.items-1).." more",12,lilac,"RIGHT") end
+    else
+        label(47,384,368,26,"Add an item or describe the reward below.",13,muted)
+    end
+    label(47,415,368,20,"Prize notes or other rewards",13,muted)
+    field(47,439,368,"contents","",220)
+    button(47,485,180,35,index and "Save bundle" or "Add bundle",function()
+        local name = G.clean(form.prize)
+        if name=="" then return bundleError("prize","Enter a bundle name") end
+        if #name>45 then return bundleError("prize","Shorten the name") end
+        if not finishItems(form) then return end
+        if #form.items==0 and G.clean(form.contents)=="" then
+            return bundleError("contents","Add an item or enter a reward below.")
+        end
+        local slot=index or #r.bundles+1
+        if slot>24 then return G.notice("This raffle already has 24 bundles.") end
+        local ok,err = G.bundle(r,slot,name,form.category or 1,form.contents,form.items)
+        if not ok then
+            if #G.clean(form.contents)>220 then return bundleError("contents","Shorten the prize notes.") end
+            return bundleError("prize","Choose a different name")
+        end
+        resetBundle(nil)
+        form.savedTitle = name
+        G.index,G.offsets.bundles = slot, math.ceil(slot/6)
+        G.changed(r,"Saved "..name..". Choose View bundles to review it.")
+    end,"gold")
+    button(235,485,80,35,"Cancel",function()
+        resetBundle(nil)
+        G.notice("Bundle edits cleared.")
         G.render()
-    end,"active")
-    label(47,397,360,24,"Prize notes or other rewards",13,muted)
-    field(47,426,368,"contents","",220)
-    button(47,478,180,35,index and "Save bundle" or "Add bundle",function()
-        local ok,err = G.bundle(r,index or #r.bundles+1,form.prize,form.category or 1,form.contents,form.items)
-        if not ok then return G.notice(err) end
-        form.editing,form.prize,form.contents,form.items = nil,"","",{}
-        G.changed(r,"Bundle saved. Select it in Bundles to review it.")
-    end,"active")
-    button(235,478,80,35,"Cancel",function() editBundle(nil); G.notice("Bundle edits cleared.") end)
+    end)
     if index then
-        confirm("remove"..index,"Remove",322,478,93,function()
+        confirm("remove"..index,"Remove",322,485,93,function()
             table.remove(r.bundles,index)
             G.index, G.offsets.bundles = 1,1
-            editBundle(nil)
+            resetBundle(nil)
             G.changed(r,"Removed bundle.")
         end)
     end
-    label(47,523,365,38,"Select a draft bundle and choose Edit to change it.",12,muted,"LEFT",true)
+    local hint = index and "Save changes before opening entries." or "Each bundle gets its own draw."
+    if form.savedTitle then hint = "Saved  •  "..form.savedTitle end
+    label(47,530,368,34,hint,13,form.savedTitle and mint or muted,"LEFT",true)
 end
 
 local function organizer(r)
@@ -683,7 +806,9 @@ local function organizer(r)
         end
         return
     end
-    if r.phase == "draft" then editor(r)
+    if r.phase == "draft" then
+        editor(r)
+        if G.form.picking then return itemEditor(G.form) end
     else
         local spent, available = 0,0
         for name in pairs(r.people) do
@@ -770,7 +895,9 @@ local function drawPage()
                 button(745,533,124,30,"Edit",function()
                     if prizeChanged(r) then return G.notice("Save or cancel the current bundle in Organize first.") end
                     G.page = "Organize"
-                    editBundle(G.index,r.bundles[G.index])
+                    resetBundle(G.index,r.bundles[G.index])
+                    G.notice("")
+                    G.render()
                 end)
             end
         end
