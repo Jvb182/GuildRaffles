@@ -108,6 +108,23 @@ assert(not visibleText(forms,"Open demo") and not visibleText(forms,"Try a pract
 forms.env.CreateFrame = makeFrame
 forms.G.render()
 assert(visibleText(forms,"Create draft") and visibleText(forms,"Units per ticket"))
+assert(visibleText(forms,"5 Linen cloth = 1 ticket"))
+assert(visibleText(forms,"A player who donates 7 earns 1 ticket. The extra 2 count toward their next ticket."))
+forms.type("unit","Silk Cloth")
+forms.type("rate","2")
+assert(visibleText(forms,"2 Silk Cloth = 1 ticket"))
+assert(visibleText(forms,"A player who donates 3 earns 1 ticket. The extra item counts toward their next ticket."))
+forms.type("rate","1")
+assert(visibleText(forms,"Each item earns one ticket. A player who donates 10 gets 10 tickets."))
+for _,bad in ipairs({"","0","100001"}) do
+    forms.type("rate",bad)
+    assert(visibleText(forms,"Enter a ticket rate from 1 to 100,000."))
+end
+forms.type("rate","100000")
+assert(visibleText(forms,"100000 Silk Cloth = 1 ticket"))
+forms.type("unit","")
+assert(visibleText(forms,"Enter a donation item."))
+print("PASS Create draft previews the chosen donation item, rate, carry and invalid values")
 forms.open("demo")
 for pass=1,3 do
     forms.click("Ledger")

@@ -243,10 +243,29 @@ local function create()
     label(194,202,536,22,"Raffle name",14,muted)
     field(194,230,530,"title","Guild raffle",58)
     label(194,280,310,23,"Donation item",14,muted)
-    field(194,308,312,"unit","Linen cloth",32)
+    local item = field(194,308,312,"unit","Linen cloth",32)
     label(526,280,200,23,"Units per ticket",14,muted)
-    field(526,308,198,"rate","5",6,true)
-    label(194,353,530,62,"Add each delivery once. Leftover units carry forward. You can add more materials, set a deadline and choose winner rules in Raffle settings.",14,muted,"LEFT",true)
+    local rate = field(526,308,198,"rate","5",6,true)
+    local rule = label(194,353,530,23,"",15,gold)
+    local example = label(194,379,530,50,"",14,muted,"LEFT",true)
+    local function preview()
+        local unit, n = G.clean(G.form.unit), G.number(G.form.rate)
+        if unit=="" or #unit>32 or not n or n==0 then
+            rule:SetText((unit=="" or #unit>32) and "Enter a donation item." or "Enter a ticket rate from 1 to 100,000.")
+            example:SetText("Choose how many items a player needs to donate to earn one ticket.")
+            return
+        end
+        rule:SetText(n.." "..unit.." = 1 ticket")
+        if n==1 then
+            example:SetText("Each item earns one ticket. A player who donates 10 gets 10 tickets.")
+        else
+            local extra = math.floor(n/2)
+            local carry = extra==1 and "The extra item counts" or ("The extra "..extra.." count")
+            example:SetText("A player who donates "..(n+extra).." earns 1 ticket. "..carry.." toward their next ticket.")
+        end
+    end
+    item.afterEdit,rate.afterEdit=preview,preview
+    preview()
     button(194,447,166,38,"Create draft",function()
         G.create(G.form.title,G.form.unit,G.form.rate)
     end,"gold")
