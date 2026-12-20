@@ -8,7 +8,7 @@ Host guild raffles, manage tickets, and draw winners in-game. Guild Raffles for 
 
 Extract the main ZIP into `World of Warcraft/_forever_/Interface/AddOns`. Check for `GuildRaffles/GuildRaffles.toc` and restart the client.
 
-**Upgrading from GuildDraw?** Exit WoW and back up your WTF folder first. Replace the old `Interface/AddOns/GuildDraw` addon with the **GuildDraw data loader** from the separate migration ZIP. Leave your saved variables in WTF in place. Enable the loader and Guild Raffles together before your first login on each character. After checking your boards and settings, log out normally. Once all characters have migrated, you can disable the loader. Existing Guild Raffles saves take precedence.
+**Upgrading from GuildDraw?** Exit WoW and back up your WTF folder first. Replace the old `Interface/AddOns/GuildDraw` addon with the **GuildDraw data loader** from the [separate migration ZIP](https://github.com/Jvb182/GuildRaffles/raw/refs/heads/main/compat/GuildDraw-Migration.zip). Leave your saved variables in WTF in place. Enable the loader and Guild Raffles together before your first login on each character. After checking your boards and settings, log out normally. Once all characters have migrated, you can disable the loader. Existing Guild Raffles saves take precedence.
 
 ## Getting started
 
