@@ -339,7 +339,7 @@ local function receiveBoard(sender, packed)
     if G.current==key and (not G.accepting(board) or (old and (old.window or 0)~=board.window)) then G.amounts={} end
     if not G.prefs.mute and G.accepting(board) and board.reminder>(old and old.reminder or 0) and G.balance(board,G.me)>0 then
         G.notice("Reminder • You have tickets left on "..board.title..".")
-        if not G.visible() then print("GuildDraw • Tickets remaining on "..board.title..". Use /guilddraw list.") end
+        if not G.visible() then print("Guild Raffles • Tickets remaining on "..board.title..". Use /guildraffles list.") end
     end
     if board.phase=="open" and board.people[G.me] and (not old or not old.people[G.me] or old.phase~="open" or old.reminder~=board.reminder or board.paused~=old.paused or (old.window or 0)~=board.window or (G.pending and G.pending.key==key)) then
         receipt(board)

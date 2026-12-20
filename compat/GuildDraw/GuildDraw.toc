@@ -1,0 +1,6 @@
+## Interface: 16001
+## Title: Guild Raffles - GuildDraw data loader
+## Notes: Enable for the first login on each character upgrading from GuildDraw.
+## Author: Jvb182
+## Version: 0.3.2
+## SavedVariablesPerCharacter: GuildDrawDB

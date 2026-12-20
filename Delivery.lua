@@ -4,11 +4,11 @@ local _,G=...
 -- * Lists every drawn prize you still owe, across your raffles.
 -- * At a mailbox, shows a small panel: Fill in puts the winner and a subject
 --   into the mail. You attach the items and press Send yourself.
--- * When a mail goes out, GuildDraw adds up what was attached and marks the
+-- * When a mail goes out, Guild Raffles adds up what was attached and marks the
 --   prize delivered once the winner has received everything in it.
--- GuildDraw never sends mail on its own and never takes items from the inbox.
+-- Guild Raffles never sends mail on its own and never takes items from the inbox.
 
-local SUBJECT="GuildDraw prize: "
+local SUBJECT="Guild Raffles prize: "
 
 local function norm(name)
     return (G.clean(name or ""):gsub("%-.*$",""):lower())
@@ -102,7 +102,7 @@ local function fill(o)
 end
 
 local function build()
-    panel=CreateFrame("Frame","GuildDrawMailPanel",UIParent,"BackdropTemplate")
+    panel=CreateFrame("Frame","GuildRafflesMailPanel",UIParent,"BackdropTemplate")
     panel:SetSize(340,120)
     panel:SetFrameStrata("HIGH")
     if panel.SetBackdrop then
@@ -112,7 +112,7 @@ local function build()
     end
     panel.title=panel:CreateFontString(nil,"OVERLAY","GameFontNormal")
     panel.title:SetPoint("LEFT",panel,"TOPLEFT",12,-18)
-    panel.title:SetText("GuildDraw • Prizes to send")
+    panel.title:SetText("Guild Raffles • Prizes to send")
     panel.note=panel:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
     panel.note:SetPoint("BOTTOMLEFT",12,10)
     panel.note:SetWidth(316)
@@ -175,7 +175,7 @@ function G.refreshMailPanel()
         elseif f then f:Hide() end
     end
     local more=#list-shown
-    panel.note:SetText((G.deliveryNote or "Fill in a mail, attach the items and press Send. GuildDraw marks the prize delivered when everything is sent.")
+    panel.note:SetText((G.deliveryNote or "Fill in a mail, attach the items and press Send. Guild Raffles marks the prize delivered when everything is sent.")
         ..(more>0 and ("  "..more.." more not shown.") or ""))
     panel:SetHeight(32+shown*46+52)
 end
@@ -246,13 +246,13 @@ function G.mailSent()
     if delivered(pick) then
         G.markDelivered(pick.r,pick.i,"automatically after mailing")
         G.deliveryNote="Sent! "..pick.b.title.." is marked delivered to "..G.short(pick.winner).."."
-        say("|cffffcc72GuildDraw|r: "..G.deliveryNote)
+        say("|cffffcc72Guild Raffles|r: "..G.deliveryNote)
     else
         local parts={}
         for _,n in ipairs(missing(pick)) do parts[#parts+1]=n.qty.."x "..itemName(n.id) end
         G.deliveryNote=#parts>0 and ("Sent part of "..pick.b.title..". Still to send: "..table.concat(parts,", ").."." )
             or ("Mail sent to "..G.short(pick.winner)..". Choose Mark delivered once the whole prize has gone out.")
-        say("|cffffcc72GuildDraw|r: "..G.deliveryNote)
+        say("|cffffcc72Guild Raffles|r: "..G.deliveryNote)
     end
     G.refreshMailPanel()
 end
@@ -271,7 +271,7 @@ frame:SetScript("OnEvent",function(_,event)
             if not G.db or not G.prefs or G.prefs.mute then return end
             local list=G.owed()
             if #list>0 then
-                print("|cffffcc72GuildDraw|r: You still have "..G.countLabel(#list,"prize").." to send. Open a mailbox and GuildDraw will list them.")
+                print("|cffffcc72Guild Raffles|r: You still have "..G.countLabel(#list,"prize").." to send. Open a mailbox and Guild Raffles will list them.")
             end
         end)
     elseif event=="MAIL_SHOW" then showPanel()

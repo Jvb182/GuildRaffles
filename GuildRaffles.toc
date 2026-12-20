@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: |cffffcc72Guild|r Raffles
+## Notes: Host guild raffles, manage tickets, and draw winners in-game. /guildraffles
+## Author: Jvb182
+## Version: 0.3.2
+## OptionalDeps: GuildDraw
+## SavedVariablesPerCharacter: GuildRafflesDB
+## IconTexture: Interface\AddOns\GuildRaffles\GuildRaffles
+
+Raffle.lua
+Workflows.lua
+Network.lua
+Window.lua
+Desk.lua
+Help.lua
+Demo.lua
+Main.lua
+Delivery.lua

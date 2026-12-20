@@ -7,10 +7,10 @@ local white,gold,mint,lilac,muted,panel="f5f3fc","ffcc74","75e1be","b7a3ff","a6a
 -- text never runs past the panel. Keep bodies short and in plain language.
 G.helpTopics={
     {id="start",title="Start here",who="Everyone",blocks={
-        {"What GuildDraw does","Players turn in materials to the host to earn tickets, then spread those tickets across the prizes they want. More tickets on a prize means better odds of winning it."},
+        {"What Guild Raffles does","Players turn in materials to the host to earn tickets, then spread those tickets across the prizes they want. More tickets on a prize means better odds of winning it."},
         {"Joining a raffle","1. Open a raffle. If you have tickets to place, it opens on My tickets.\n2. Assign tickets and choose Save tickets.\n3. Wait for Entry confirmed. Winners appear in Results."},
         {"Hosting a raffle","1. New raffle, add prizes, then Start raffle.\n2. Record what players turn in on Entries.\n3. Close entries, draw in Results, deliver and Mark delivered."},
-        {"Practice first","Type /guilddraw demo for three practice raffles. Nothing is sent to anyone."},
+        {"Practice first","Type /guildraffles demo for three practice raffles. Nothing is sent to anyone."},
     }},
     {id="earn",title="Earning tickets",who="Players",blocks={
         {"How tickets are earned","Check the hand-in instructions under the raffle name before you mail or trade items. The host records your materials. If a timer is set, the header shows when entries pause in your local time. Otherwise the host closes manually."},
@@ -38,8 +38,8 @@ G.helpTopics={
         {"Two of the same prize","Each prize has exactly one winner. To give away two of something, save it twice or use Reorder or duplicate."},
     }},
     {id="run",title="Host: run entries",who="Hosts",blocks={
-        {"Start raffle","Choose Open entries, check prizes and rates, then Confirm. This shares the board with guild members who have GuildDraw. It does not post in guild chat."},
-        {"Announce","Announce writes an invitation for you to copy. Choose Select message, press Ctrl+C, then paste it into guild chat yourself with /g. GuildDraw never posts in chat on its own."},
+        {"Start raffle","Choose Open entries, check prizes and rates, then Confirm. This shares the board with guild members who have Guild Raffles. It does not post in guild chat."},
+        {"Announce","Announce writes an invitation for you to copy. Choose Select message, press Ctrl+C, then paste it into guild chat yourself with /g. Guild Raffles never posts in chat on its own."},
         {"Record what players turn in","On Entries, type a name, the quantity received and any extra tickets, then choose Add entry. Unique first names work. History lets you undo the last change."},
         {"Players without the addon","Once the raffle has started, open Entries, then View players, pick the player and choose Place tickets. Tickets you place for someone show a * beside them."},
         {"Pause and close","Pause stops ticket changes while you check things. Review entries lists unused tickets and empty prizes. Close entries locks entries so no tickets can change, then a Results tab appears where you draw."},
@@ -47,26 +47,26 @@ G.helpTopics={
     {id="finish",title="Host: draw and deliver",who="Hosts",blocks={
         {"Draw winners","Results lists every prize. Choose Draw winner for one, or Draw all. Prizes with no tickets are skipped. A prize with only one player goes to them."},
         {"Tell the guild","Announce winners writes the results for you to copy and paste into guild chat yourself. More, then Copy report, gives you text to share anywhere else."},
-        {"Deliver prizes","Open any mailbox and GuildDraw lists what you still owe. Fill in adds the winner and a subject; attach the items and press Send. Once everything in a prize is mailed, it's marked delivered. For trades or gold, choose Mark delivered."},
+        {"Deliver prizes","Open any mailbox and Guild Raffles lists what you still owe. Fill in adds the winner and a subject; attach the items and press Send. Once everything in a prize is mailed, it's marked delivered. For trades or gold, choose Mark delivered."},
         {"Your next raffle","More, then Copy raffle, starts a new draft with the same prizes and rates and no players."},
     }},
     {id="fix",title="Troubleshooting",who="Everyone",blocks={
-        {"I can't see the raffle","The host has to be online with GuildDraw. Choose Refresh on the raffle list. Check that you both run the same version and Guild sync is on in Settings."},
+        {"I can't see the raffle","The host has to be online with Guild Raffles. Choose Refresh on the raffle list. Check that you both run the same version and Guild sync is on in Settings."},
         {"My entry isn't confirmed","Only the host's copy counts. If it times out, choose Refresh, then check the Confirmed column in My tickets before saving again."},
         {"A name won't match","Type the full character name. When two members share a first name, the last name is required."},
         {"It says Saved copy","You're looking at your last saved copy of the board. It may be out of date until the host is back online."},
-        {"Use the same version","Everyone in the raffle should run a matching GuildDraw version. Yours is shown at the top right of the raffle list."},
+        {"Use the same version","Everyone in the raffle should run a matching Guild Raffles version. Yours is shown at the top right of the raffle list."},
     }},
     {id="words",title="Words and buttons",who="Everyone",blocks={
         {"Raffle status","Draft: private to the host.  Entries open: tickets can be placed.  Paused: placing is on hold.  Entries locked: drawing has started.  Complete: all draws are done."},
-        {"Sync and Refresh","Sync for hosts and Refresh for players swap the latest board with other GuildDraw users in the background. Neither one posts in chat."},
+        {"Sync and Refresh","Sync for hosts and Refresh for players swap the latest board with other Guild Raffles users in the background. Neither one posts in chat."},
         {"Prize and bundle","A prize is one draw with one winner. A bundle is a prize made of several items that all go to that winner."},
         {"The * mark","A * beside tickets means the host placed them for that player."},
         {"Archive and Remove","In Past, Archive hides a raffle from All until you choose Restore. Remove deletes your local copy after confirmation. The host keeps the original."},
     }},
     {id="privacy",title="Privacy and chat",who="Everyone",blocks={
-        {"What others can see","Open raffles, credited names, placed tickets and results are visible to guild members with GuildDraw. Drafts stay on the host's character."},
-        {"What posts in chat","Nothing. GuildDraw never types in chat. Announce gives the host text to paste themselves. Boards and tickets travel as hidden addon messages that only GuildDraw users receive."},
+        {"What others can see","Open raffles, credited names, placed tickets and results are visible to guild members with Guild Raffles. Drafts stay on the host's character."},
+        {"What posts in chat","Nothing. Guild Raffles never types in chat. Announce gives the host text to paste themselves. Boards and tickets travel as hidden addon messages that only Guild Raffles users receive."},
         {"Mail","Mail preview is off by default. When a host turns it on, it only reads attachment names and counts. It never takes items, opens letters or sends mail."},
         {"Opting out","Turn off Guild sync in Settings to stop sending and receiving raffle updates on this character."},
     }},

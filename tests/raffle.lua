@@ -1,7 +1,7 @@
--- Run from GuildDraw with the sibling Taskboard WoW Forever test fixture.
+-- Run from Guild Raffles with the sibling Taskboard WoW Forever test fixture.
 QB_TEST_ROOT = "../taskboard/tests/"
 local Mock = dofile(QB_TEST_ROOT .. "wowmock.lua")
-local function client(name, saved, guild)
+local function client(name, saved, guild, legacy)
     local m = Mock.new({ name=name })
     local env, G = m.env, {}
     m.guild = guild or {name="Moonwatch",id=101}
@@ -12,7 +12,8 @@ local function client(name, saved, guild)
     env.UnitNameUnmodified = function() return first or name,last end
     env.IsInGuild = function() return m.guild.name~=nil end
     env.STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
-    env.GuildDrawDB = saved
+    env.GuildRafflesDB = saved
+    env.GuildDrawDB = legacy
     env.RANDOM_ROLL_RESULT = "%s rolls %d (%d-%d)"
     env.RandomRoll = function(low, high) m.range = {low,high} end
     env.C_Item.GetItemIconByID = function() return 123 end
@@ -23,9 +24,9 @@ local function client(name, saved, guild)
     env.GameTooltip.SetHyperlink = function(_,link) m.tooltipRef=link end
     env.ChatFrameUtil.InsertLink = function(link) m.chatLink=link; return true end
     env.SendMail = function() end
-    for line in io.lines("GuildDraw.toc") do
+    for line in io.lines("GuildRaffles.toc") do
         local file = line:match("^([%a]+%.lua)")
-        if file then setfenv(assert(loadfile(file)),env)("GuildDraw",G) end
+        if file then setfenv(assert(loadfile(file)),env)("GuildRaffles",G) end
     end
     local render = G.render
     G.render = function()
@@ -54,7 +55,7 @@ local function client(name, saved, guild)
         end
     end
     m.Fire("PLAYER_LOGIN")
-    m.open = function(text) env.SlashCmdList.GUILDDRAW(text or "") end
+    m.open = function(text) env.SlashCmdList.GUILDRAFFLES(text or "") end
     m.G = G
     function m.click(text)
         for _, f in ipairs(m.frames) do
@@ -77,6 +78,20 @@ local function client(name, saved, guild)
         error("missing field " .. key)
     end
     return m
+end
+
+do
+    local legacy = {{hide=true}, {["101"]={boards={}, order={}, marker="old"}}}
+    local m = client("Fern Hill", nil, nil, legacy)
+    for i, alias in ipairs({"/guildraffles","/raffle","/gr","/guilddraw","/gdraw"}) do
+        assert(m.env["SLASH_GUILDRAFFLES"..i] == alias)
+    end
+    assert(m.G.prefs.hide and m.G.db.marker == "old")
+    m.G.prefs.hide, m.G.db.marker = false, "new"
+    assert(legacy[1].hide and legacy[2]["101"].marker == "old")
+    local again = client("Fern Hill", m.env.GuildRafflesDB, nil, legacy)
+    assert(not again.G.prefs.hide and again.G.db.marker == "new")
+    print("PASS Guild Raffles aliases and one-time character save migration")
 end
 
 local function deliver(source, dest)
@@ -350,7 +365,7 @@ deliver(a,b)
 assert(B.board().phase=="done" and B.winner(B.board(),2)==B.me)
 local who,roll,low,high=G.parseRoll("%2$d - %1$s (%3$d-%4$d)","14 - Birch (1-42)")
 assert(who=="Birch" and roll==14 and low==1 and high==42)
-local restored=client("Willow",a.env.GuildDrawDB)
+local restored=client("Willow",a.env.GuildRafflesDB)
 assert(restored.G.db.boards[restored.G.db.hosted].phase=="done")
 assert(not G.identity("") and not G.identity("two words"))
 assert(not next(a.missingAPI) and not next(b.missingAPI))
@@ -644,7 +659,7 @@ local legacy={Moonwatch=M.db}
 local isolated=client("Test Host",legacy)
 isolated.Advance(5)
 assert(#isolated.sent==0 and #isolated.G.db.order==0 and legacy.Moonwatch.boards[M.key(original)]==original)
-local saved=owner.env.GuildDrawDB
+local saved=owner.env.GuildRafflesDB
 local delayed=client("Test Host",saved,{name="Moonwatch"})
 delayed.G.create("No ID","Cloth",1)
 delayed.G.discover()
@@ -696,7 +711,7 @@ do
         local create=m.env.CreateFrame
         m.env.CreateFrame=function(kind,name,...)
             local f=create(kind,name,...)
-            if name=="GuildDrawWindow" then
+            if name=="GuildRafflesWindow" then
                 local scale=1
                 f.SetScale=function(_,n) scale=n end
                 f.GetScale=function() return scale end
@@ -704,7 +719,7 @@ do
             return f
         end
         m.open("new")
-        return m,m.env.GuildDrawWindow,m.env.GuildDrawResizeGrip
+        return m,m.env.GuildRafflesWindow,m.env.GuildRafflesResizeGrip
     end
     local m,w,grip=openWindow()
     local function drag(dx,dy)
@@ -720,7 +735,7 @@ do
     assert(w:GetScale()==1.25 and value(m,"title")=="Spring draw")
     local _,_,_,x,y=w:GetPoint()
     assert(x*1.25==100 and y*1.25==600)
-    m,w,grip=openWindow(m.env.GuildDrawDB)
+    m,w,grip=openWindow(m.env.GuildRafflesDB)
     assert(w:GetScale()==1.25)
     drag(0,1000)
     assert(w:GetScale()==.75)
@@ -738,10 +753,10 @@ end
 do
     local m=client("Meadow Vale")
     local map=m.env.Minimap
-    local icon=m.env.GuildDrawMinimapButton
+    local icon=m.env.GuildRafflesMinimapButton
     assert(icon:IsVisible() and icon:GetParent()==map)
     icon:GetScript("OnEnter")(icon)
-    assert(m.tooltip[1]=="GuildDraw")
+    assert(m.tooltip[1]=="Guild Raffles")
     icon:GetScript("OnLeave")(icon)
     local x,y=map:GetCenter()
     m.cursor={x+100,y}
@@ -751,8 +766,8 @@ do
     local _,_,_,dx,dy=icon:GetPoint()
     assert(dx==75 and dy==0 and not icon:GetScript("OnUpdate"))
     assert(not m.G.visible() and #m.sent==0)
-    local reload=client("Meadow Vale",m.env.GuildDrawDB)
-    local _,_,_,sx,sy=reload.env.GuildDrawMinimapButton:GetPoint()
+    local reload=client("Meadow Vale",m.env.GuildRafflesDB)
+    local _,_,_,sx,sy=reload.env.GuildRafflesMinimapButton:GetPoint()
     assert(sx==dx and sy==dy)
     m.env.GetMinimapShape=function() return "SQUARE" end
     m.cursor={x-120,y+120}
@@ -790,7 +805,7 @@ do
     assert(h.credit(r,g.me,210,0))
     assert(h.advance(r))
     h.changed(r)
-    local icon=guest.env.GuildDrawMinimapButton
+    local icon=guest.env.GuildRafflesMinimapButton
     icon:Click()
     assert(g.visible() and visibleText(guest,"Guild raffles"))
     assert(#guest.sent==1 and guest.sent[1].text=="101:Q")
@@ -1345,7 +1360,7 @@ do
     h.click("Gift • On")
     h.click("Startup • Off")
     h.click("Help")
-    assert(visibleText(h,"GuildDraw help") and visibleText(h,"Joining a raffle") and visibleText(h,"Hosting a raffle"))
+    assert(visibleText(h,"Guild Raffles help") and visibleText(h,"Joining a raffle") and visibleText(h,"Hosting a raffle"))
     -- Every topic and page renders inside the board without overlaps.
     for i,t in ipairs(g.helpTopics) do
         h.click(t.title)
@@ -1355,7 +1370,7 @@ do
     end
     assert(#h.sent==0,"help pages must not send messages")
     h.click("Settings")
-    local re=client("April Brook",h.env.GuildDrawDB)
+    local re=client("April Brook",h.env.GuildRafflesDB)
     assert(re.G.prefs.mute and re.G.prefs.offline and not re.G.minimapButton:IsShown())
     re.open("list")
     re.Advance(2)
@@ -1478,7 +1493,7 @@ do
     h.click("Prizes")
     h.click("+ Add prize")
     h.type("prize","Unsaved")
-    local re=client("Ash Bloom",h.env.GuildDrawDB)
+    local re=client("Ash Bloom",h.env.GuildRafflesDB)
     re.open("list")
     re.click("View")
     re.click("Prizes")
@@ -1809,11 +1824,11 @@ do
     env.SendMailNameEditBox=env.CreateFrame("EditBox",nil,env.UIParent)
     env.SendMailSubjectEditBox=env.CreateFrame("EditBox",nil,env.UIParent)
     h.Fire("MAIL_SHOW")
-    assert(env.GuildDrawMailPanel and env.GuildDrawMailPanel:IsShown())
+    assert(env.GuildRafflesMailPanel and env.GuildRafflesMailPanel:IsShown())
     local attach={}
     env.GetSendMailItem=function(slot) local a=attach[slot]; if a then return "item",a[1],0,a[2] end end
     attach={{8492,1}}
-    env.SendMail(winner,"GuildDraw prize: Gift 1","")
+    env.SendMail(winner,"Guild Raffles prize: Gift 1","")
     h.Fire("MAIL_SEND_SUCCESS")
     assert(not r.bundles[1].delivered and g.deliveryNote:find("Still to send"))
     attach={{4401,1}}
@@ -1822,7 +1837,7 @@ do
     assert(r.bundles[1].delivered and g.deliveryNote:find("marked delivered"))
     -- A failed send never counts.
     attach={{8492,1}}
-    env.SendMail(winner,"GuildDraw prize: Gift 2","")
+    env.SendMail(winner,"Guild Raffles prize: Gift 2","")
     h.Fire("MAIL_FAILED")
     h.Fire("MAIL_SEND_SUCCESS")
     assert(not r.bundles[2].delivered)
@@ -1831,7 +1846,7 @@ do
     assert(visibleText(h,"3 prizes to send"))
     for i=3,5 do assert(g.markDelivered(r,i)) end
     h.Fire("MAIL_SHOW")
-    assert(not env.GuildDrawMailPanel:IsShown())
+    assert(not env.GuildRafflesMailPanel:IsShown())
     h.open("list")
     assert(visibleText(h,"All prizes sent"))
     print("PASS prize delivery tracking: owed list, mailbox panel, split mail, failed send and manual marks")
@@ -2187,7 +2202,7 @@ do
     deliver(v,h)
     assert(r.phase=="cancelled" and r.handoff==v.G.me)
     h.Advance(5); h.sent={} -- lose the final snapshot
-    v=client("Cliff Pine",v.env.GuildDrawDB)
+    v=client("Cliff Pine",v.env.GuildRafflesDB)
     v.open("list"); v.click("View"); v.click("Entries")
     assert(v.G.board().awaiting)
     v.click("Retry acceptance"); deliver(v,h); deliver(h,v)
@@ -2221,7 +2236,7 @@ do
     assert(g.late.index==1 and not g.rolling and not g.runningDraw)
     decide(h,"Reopen entries")
     assert(r.phase=="locked")
-    h=client("Spring Bloom",h.env.GuildDrawDB); g=h.G
+    h=client("Spring Bloom",h.env.GuildRafflesDB); g=h.G
     h.open("list"); h.click("View"); h.Advance(4)
     tool(h,"Draw controls")
     assert(g.late.index==1 and visibleText(h,"Retry missing roll"))
@@ -2489,7 +2504,7 @@ do
     openBoard(h)
     local g,r=h.G,h.G.board()
     for i=6,10 do r.bundles[i]=g.copy(r.bundles[1]);r.bundles[i].title="Prize "..i end
-    local win=h.env.GuildDrawWindow
+    local win=h.env.GuildRafflesWindow
     win.GetScale=function() return .75 end
     g.render(); h.click("Prizes");assert(g.compact and visibleText(h,"Choose a prize to see items and place tickets"))
     g.ui.showBundle(8);assert(visibleText(h,"< All prizes"))
@@ -2590,7 +2605,7 @@ do
     confirmAction(h,"Start raffle")
     assert(g.page=="Organize" and g.accepting(r) and r.deadline)
     local sent,rev=#h.sent,r.rev
-    h.click("Announce");assert(value(h,"chatLine"):find("Winter raffle") and value(h,"chatLine"):find("/guilddraw"))
+    h.click("Announce");assert(value(h,"chatLine"):find("Winter raffle") and value(h,"chatLine"):find("/guildraffles"))
     h.click("Select message");h.click("< Entries");assert(#h.sent==sent and r.rev==rev)
     h.click("Setup");h.type("minutes","1");confirmAction(h,"Set timer for 1 min")
     h.AdvanceTime(62);assert(r.paused and not g.accepting(r))

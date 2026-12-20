@@ -228,7 +228,7 @@ end
 local function lobby()
     label(26,78,340,38,"Guild raffles",26)
     label(26,118,526,25,G.guild() and ("Guild  "..G.guildName) or G.guildUnavailable(),14,muted)
-    label(573,118,321,25,"GuildDraw "..G.version,12,lilac,"RIGHT")
+    label(573,118,321,25,"Guild Raffles "..G.version,12,lilac,"RIGHT")
     button(406,80,102,34,"Help",function() G.go(nil,"Guide") end)
     button(516,80,106,34,"Settings",function() G.go(nil,"Settings") end)
     button(630,80,100,34,"Refresh",G.discover,"active")
@@ -532,7 +532,7 @@ local function boardHeader(r)
         else label(699,144,101,30,status,12,muted,"RIGHT") end
         button(804,143,90,32,host and "Sync" or "Refresh",function()
             if r.host == G.me and G.db.hosted ~= G.key(r) then return G.notice("Archived raffle. Open Past raffles and choose Ask hosts for older raffles.") end
-            if r.host == G.me then G.publish(); G.notice("Sync updates GuildDraw users. It does not post in guild chat.")
+            if r.host == G.me then G.publish(); G.notice("Sync updates Guild Raffles users. It does not post in guild chat.")
             elseif r.demo then G.notice("Demo raffle. Nothing to refresh, and nothing is sent.")
             else G.notice("Requested the latest board from the host."); G.discover() end
         end)
@@ -1733,7 +1733,7 @@ local function drawPage()
 end
 
 function G.updateFooter(r)
-    local hint = "Drag the header to move GuildDraw. Use /guilddraw to reopen it."
+    local hint = "Drag the header to move Guild Raffles. Use /guildraffles to reopen it."
     if r and G.host(r) and r.phase=="draft" then
         hint="Private draft    /    1. Set ticket rates    2. Add prizes    3. Start raffle    4. Announce the raffle"
     elseif r and G.sub=="Breakdown" then
@@ -1743,7 +1743,7 @@ function G.updateFooter(r)
     elseif r and G.host(r) and r.phase=="open" then
         hint="Steps:   Announce    >    Record entries    >    Close entries    >    Draw winners (a Results tab appears)"
     elseif r and G.host(r) and r.phase=="locked" then
-        hint="Host    /    Draw in Results. GuildDraw syncs results automatically. Guild chat announcements are manual."
+        hint="Host    /    Draw in Results. Guild Raffles syncs results automatically. Guild chat announcements are manual."
     elseif r and G.page=="Ledger" then
         local starred=false
         for _,p in pairs(r.people) do for _,flag in pairs(p.proxy or {}) do if flag then starred=true end end end
@@ -1810,7 +1810,7 @@ function G.render()
     if not ok then used = {} end
     hideUnused()
     if not ok then
-        G.feedback:SetText("GuildDraw  /  " .. tostring(err))
+        G.feedback:SetText("Guild Raffles  /  " .. tostring(err))
         error(err,0)
     end
 end
@@ -1827,7 +1827,7 @@ local function fitScale(requested)
 end
 
 local function setupResize()
-    local grip=CreateFrame("Button","GuildDrawResizeGrip",win)
+    local grip=CreateFrame("Button","GuildRafflesResizeGrip",win)
     grip:SetSize(30,30)
     grip:SetPoint("BOTTOMRIGHT")
     grip:SetHighlightTexture("Interface\\Buttons\\WHITE8X8")
@@ -1891,7 +1891,7 @@ end
 
 function G.show()
     if not win then
-        win = CreateFrame("Frame","GuildDrawWindow",UIParent)
+        win = CreateFrame("Frame","GuildRafflesWindow",UIParent)
         win:SetSize(W,H)
         win:SetScript("OnHide",function() G.confirm=nil end)
         win:SetPoint("CENTER")
@@ -1911,15 +1911,15 @@ function G.show()
         local emblem = head:CreateTexture(nil,"ARTWORK")
         emblem:SetPoint("LEFT",24,0)
         emblem:SetSize(34,34)
-        emblem:SetTexture("Interface\\Icons\\INV_Misc_Gift_02")
+        emblem:SetTexture("Interface\\AddOns\\GuildRaffles\\GuildRaffles")
         emblem:SetTexCoord(.07,.93,.07,.93)
         local title = head:CreateFontString(nil,"OVERLAY")
         title:SetPoint("LEFT",70,0)
         font(title,22,white)
-        title:SetText("|cffffcc74Guild|rDraw")
+        title:SetText("|cffffcc74Guild|r Raffles")
         local feedback = head:CreateFontString(nil,"OVERLAY")
-        feedback:SetPoint("LEFT",221,0)
-        feedback:SetSize(638,51)
+        feedback:SetPoint("LEFT",264,0)
+        feedback:SetSize(595,51)
         font(feedback,14,gold,"RIGHT")
         feedback:SetWordWrap(true)
         G.feedback=feedback
@@ -1943,7 +1943,7 @@ function G.show()
                 if id then addItem(id) end
             end)
         end
-        table.insert(UISpecialFrames,"GuildDrawWindow")
+        table.insert(UISpecialFrames,"GuildRafflesWindow")
     end
     win:SetScale(fitScale(G.prefs.windowScale))
     win:Show()
@@ -1952,9 +1952,9 @@ end
 function G.setupMinimap(open)
     if not Minimap or G.minimapButton then return end
     -- Character preferences stay separate from the guild ledgers in slot 2.
-    GuildDrawDB[1] = GuildDrawDB[1] or {}
-    local settings = GuildDrawDB[1]
-    local button = CreateFrame("Button","GuildDrawMinimapButton",Minimap)
+    GuildRafflesDB[1] = GuildRafflesDB[1] or {}
+    local settings = GuildRafflesDB[1]
+    local button = CreateFrame("Button","GuildRafflesMinimapButton",Minimap)
     G.minimapButton = button
     button:SetShown(not G.prefs.hide)
     button:SetSize(31,31)
@@ -1965,7 +1965,7 @@ function G.setupMinimap(open)
     local gift = button:CreateTexture(nil,"ARTWORK")
     gift:SetSize(20,20)
     gift:SetPoint("CENTER",0,1)
-    gift:SetTexture("Interface\\Icons\\INV_Misc_Gift_02")
+    gift:SetTexture("Interface\\AddOns\\GuildRaffles\\GuildRaffles")
     local rim = button:CreateTexture(nil,"OVERLAY")
     rim:SetSize(53,53)
     rim:SetPoint("TOPLEFT",0,0)
@@ -1999,7 +1999,7 @@ function G.setupMinimap(open)
     button:SetScript("OnEnter",function(self)
         if self:GetScript("OnUpdate") then return end
         GameTooltip:SetOwner(self,"ANCHOR_LEFT")
-        GameTooltip:SetText("GuildDraw",rgb(gold))
+        GameTooltip:SetText("Guild Raffles",rgb(gold))
         local r = G.board()
         if r and G.guild() then
             GameTooltip:AddLine(r.title,rgb(white))
@@ -2008,7 +2008,7 @@ function G.setupMinimap(open)
                 GameTooltip:AddLine(left.." tickets left  /  "..placed.." placed",rgb(mint))
             else GameTooltip:AddLine(G.phases[r.phase],rgb(mint)) end
         end
-        GameTooltip:AddLine("Left-click to open or close GuildDraw",rgb(white))
+        GameTooltip:AddLine("Left-click to open or close Guild Raffles",rgb(white))
         GameTooltip:AddLine("Right-click for the raffle list",rgb(white))
         GameTooltip:AddLine("Drag to move around the minimap",rgb(muted))
         GameTooltip:Show()

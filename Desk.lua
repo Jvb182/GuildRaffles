@@ -89,16 +89,16 @@ end
 function G.helpPage()
     local settings=G.page=="Settings"
     button(26,83,116,32,"< Raffles",function() G.go(nil) end)
-    label(164,80,345,40,settings and "Character settings" or "GuildDraw help",23,gold)
+    label(164,80,345,40,settings and "Character settings" or "Guild Raffles help",23,gold)
     btn(722,84,172,settings and "Help" or "Settings",function() G.go(nil,settings and "Guide" or "Settings") end)
     if not settings then return G.docs() end
     if settings then
         local opts={
             {"mail","Mail preview","Allow manual scans of visible mail attachments. Nothing is collected or credited automatically."},
             {"mute","Raffle reminders","Show local notices when a host sends a last call for unused tickets.",true},
-            {"hide","Minimap gift","Show the purple gift button by the minimap. Left click opens GuildDraw.",true},
+            {"hide","Minimap gift","Show the purple gift button by the minimap. Left click opens Guild Raffles.",true},
             {"offline","Guild sync","Turn off to stop sending and receiving boards.",true},
-            {"guide","Show help on startup","Open the help pages the first time you open GuildDraw from the minimap each session."}
+            {"guide","Show help on startup","Open the help pages the first time you open Guild Raffles from the minimap each session."}
         }
         for i,row in ipairs(opts) do
             local k,name,desc,inverse=unpack(row)
@@ -679,9 +679,9 @@ local function announce(r)
         if msg~=prefix then messages[#messages+1]=msg end
     elseif G.accepting(r) then
         local method=({Mail="Mail items to me.",Trade="Trade items to me.",Either="Mail or trade items to me."})[r.handIn]
-        messages[1]="Raffle open! "..r.title.." - "..G.countLabel(#r.bundles,"prize")..". "..r.rate.." "..r.unit.." per ticket. "..(method or "Ask me how to turn in items.").." Use /guilddraw to place tickets or ask me to enter for you."
+        messages[1]="Raffle open! "..r.title.." - "..G.countLabel(#r.bundles,"prize")..". "..r.rate.." "..r.unit.." per ticket. "..(method or "Ask me how to turn in items.").." Use /guildraffles to place tickets or ask me to enter for you."
     else
-        messages[1]="Raffle update - "..r.title..". Entries are paused for review. Check your tickets in /guilddraw."
+        messages[1]="Raffle update - "..r.title..". Entries are paused for review. Check your tickets in /guildraffles."
     end
     if #messages==0 then return note(46,260,816,62,"No winners to announce.") end
     local offset=page("chatLines",#messages,1,743,252)
@@ -692,7 +692,7 @@ local function announce(r)
     local ed=input(46,388,818,"chatLine",msg,255)
     btn(46,438,196,"Select message",function() ed:SetText(msg); ed:SetFocus(); ed:HighlightText() end,"gold")
     note(256,431,606,52,"Press Ctrl+C, open guild chat with /g and paste with Ctrl+V. Review the text before pressing Enter.")
-    note(46,490,577,65,"GuildDraw syncs the board with addon users. It never posts these messages in chat."..(#messages>1 and " Repeat for each page." or ""))
+    note(46,490,577,65,"Guild Raffles syncs the board with addon users. It never posts these messages in chat."..(#messages>1 and " Repeat for each page." or ""))
     btn(639,506,225,results and "< Results" or "< Entries",function() tab(results and "Results" or "Organize") end,"active")
 end
 
@@ -770,7 +770,7 @@ local function results(r)
     elseif r.phase=="locked" then note(46,517,818,48,r.unique and "One win each. Previous winners are skipped in later draws." or "Each prize is drawn separately. Repeat wins are allowed.")
     elseif r.phase=="done" and G.host(r) then
         btn(650,524,219,"Announce winners",function() G.offsets.chatLines=1; G.tool("Announce") end,"gold")
-        note(46,516,590,54,G.owedFor(r)>0 and "Open any mailbox: GuildDraw lists what you still owe, fills in each mail and marks prizes delivered once sent."
+        note(46,516,590,54,G.owedFor(r)>0 and "Open any mailbox: Guild Raffles lists what you still owe, fills in each mail and marks prizes delivered once sent."
             or "Every prize is marked delivered. Winners can confirm receipt while you're online.")
     elseif not G.host(r) then
         note(46,517,818,48,"Select a prize to check the winning ticket. Confirm receipt only after you receive your prize.")
@@ -889,7 +889,7 @@ end
 -- Split long reports at record boundaries so they remain selectable in game.
 local function report(r)
     head("Copy report")
-    note(46,250,782,62,"Select the report below and press Ctrl+C. Paste it into a document to share with people who don’t use GuildDraw. Nothing is sent automatically.")
+    note(46,250,782,62,"Select the report below and press Ctrl+C. Paste it into a document to share with people who don’t use Guild Raffles. Nothing is sent automatically.")
     local a=G.aux
     local raw=G.export(r)
     if a.section=="history" then

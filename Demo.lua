@@ -2,8 +2,8 @@ local _,G=...
 
 -- Practice raffles hosted by made-up guildmates. They live only in this
 -- character's saved boards, are marked demo, and never touch the network.
--- /guilddraw demo        adds or resets them
--- /guilddraw demo clear  removes them
+-- /guildraffles demo        adds or resets them
+-- /guildraffles demo clear  removes them
 
 local hosts={"Mira Ashwhisper","Korvak Stonehand","Thandrel Brightforge"}
 

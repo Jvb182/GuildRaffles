@@ -115,7 +115,7 @@ end
 function G.guildUnavailable()
     if G.prefs and G.prefs.offline then return "Guild sync is off. Use Settings to reconnect." end
     if IsInGuild() then return "Waiting for WoW to identify your guild. Live sync is paused." end
-    return "Join a guild to use GuildDraw raffles."
+    return "Join a guild to use Guild Raffles."
 end
 
 function G.key(r)
@@ -250,8 +250,8 @@ local function changeGuild()
     -- and unreachable from live sync, even when the same name appears again.
     local db = { boards = {}, order = {} }
     if id then
-        GuildDrawDB[2] = GuildDrawDB[2] or {}
-        local byID = GuildDrawDB[2]
+        GuildRafflesDB[2] = GuildRafflesDB[2] or {}
+        local byID = GuildRafflesDB[2]
         byID[id] = byID[id] or db
         db = byID[id]
     end
@@ -394,14 +394,20 @@ frame:SetScript("OnEvent", function(self, event, ...)
         if not RegionalUniqueNamesEnabled and last and last ~= "" then G.regional = true end
         if G.regional and last and last~="" and not first:find(" ") then first = first .. " " .. last end
         G.me = G.identity(first)
+        SLASH_GUILDRAFFLES1, SLASH_GUILDRAFFLES2, SLASH_GUILDRAFFLES3 = "/guildraffles", "/raffle", "/gr"
+        SLASH_GUILDRAFFLES4, SLASH_GUILDRAFFLES5 = "/guilddraw", "/gdraw"
         if not G.me then
-            SlashCmdList.GUILDDRAW = function() print("GuildDraw could not read your full character name. Try /reload.") end
-            SLASH_GUILDDRAW1, SLASH_GUILDDRAW2 = "/guilddraw", "/gdraw"
+            SlashCmdList.GUILDRAFFLES = function() print("Guild Raffles could not read your full character name. Try /reload.") end
             return
         end
-        GuildDrawDB = GuildDrawDB or {}
-        GuildDrawDB[1]=GuildDrawDB[1] or {}
-        G.prefs=GuildDrawDB[1]
+        -- The optional GuildDraw loader exposes this character's original save.
+        -- Copy once so edits never change the old save or overwrite a newer one.
+        if GuildRafflesDB == nil and type(GuildDrawDB) == "table" then
+            GuildRafflesDB = G.copy(GuildDrawDB)
+        end
+        GuildRafflesDB = GuildRafflesDB or {}
+        GuildRafflesDB[1]=GuildRafflesDB[1] or {}
+        G.prefs=GuildRafflesDB[1]
         G.offsets, G.form = {}, {}
         changeGuild()
         G.networkStart()
@@ -414,8 +420,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         self:RegisterEvent("CLUB_UPDATED")
         self:RegisterEvent("CLUB_ADDED")
         self:RegisterEvent("CLUB_REMOVED")
-        SLASH_GUILDDRAW1, SLASH_GUILDDRAW2 = "/guilddraw", "/gdraw"
-        SlashCmdList.GUILDDRAW = command
+        SlashCmdList.GUILDRAFFLES = command
         G.setupMinimap(command)
     elseif event == "CHAT_MSG_ADDON" then G.receive(...)
     elseif event == "CHAT_MSG_SYSTEM" then systemRoll(...)
