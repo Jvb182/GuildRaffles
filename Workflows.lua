@@ -1,5 +1,7 @@
 local _, G = ...
-G.version="0.3.0"
+G.version="0.3.1"
+-- Wire compatibility tag. Bump only when Network.lua messages change.
+G.protocol="0.3.0"
 function G.copy(t)
     if type(t)~="table" then return t end
     local result={}
@@ -31,11 +33,25 @@ function G.accepting(r)
 end
 
 function G.actor(r)
-    return G.proxy or (r.id=="demo" and G.guest) or G.me
+    return G.proxy or G.me
 end
 
 function G.host(r)
-    return r.host==G.me and not (r.id=="demo" and G.guest)
+    return r.host==G.me
+end
+
+function G.handInText(r)
+    if r.demo then return "Practice only • Do not send items" end
+    if r.handIn=="Mail" then return "Mail materials to the host" end
+    if r.handIn=="Trade" then return "Trade materials to the host" end
+    if r.handIn=="Either" then return "Mail or trade materials to the host" end
+    return "Ask the host before mailing or trading"
+end
+
+function G.cutoff(r)
+    if not G.accepting(r) then return "" end
+    if not r.deadline then return "No timer • Host closes manually" end
+    return "Entries pause "..date("%m/%d %H:%M",r.deadline).." local"
 end
 
 function G.status(r)
@@ -61,8 +77,21 @@ local function checkLedger(r)
     return true
 end
 
+-- Retain a high water mark even when an identity leaves the ledger.
+-- A delayed request must never match a replacement player.
+local function changeIdentity(r,name,nextPlayer)
+    local old=r.people[name]
+    r.retired=r.retired or {}
+    local last=math.max(r.retired[name] or -1,old and old.seq or -1)
+    if nextPlayer then
+        nextPlayer.seq=math.max(nextPlayer.seq,last+1)
+        nextPlayer.creditRev=r.rev+1
+    end
+    r.retired[name]=math.max(last,nextPlayer and nextPlayer.seq or -1)
+end
+
 local function creditChange(r,updates,text,mail)
-    if not G.editable(r) then return nil,"The ledger is locked." end
+    if not G.editable(r) then return nil,"Entries are locked." end
     local before={}
     for name,p in pairs(updates) do
         before[name]=r.people[name] or false
@@ -74,6 +103,13 @@ local function creditChange(r,updates,text,mail)
         for name,p in pairs(before) do r.people[name]=p or nil end
         return nil,err,excess
     end
+    for name,p in pairs(updates) do
+        if not p or not before[name] then
+            r.people[name]=before[name] or nil
+            changeIdentity(r,name,p)
+            r.people[name]=p or nil
+        end
+    end
     r.undo={before=before,rev=r.rev+1,mail=mail,summary=text}
     G.audit(r,text)
     return true
@@ -82,23 +118,19 @@ end
 function G.undoCredit(r)
     local u=r.undo
     if not u or u.rev~=r.rev or not G.editable(r) then return G.notice("Only the most recent unchanged credit can be undone.") end
-    for name,p in pairs(u.before) do r.people[name]=p or nil end
+    for name,p in pairs(u.before) do
+        changeIdentity(r,name,p)
+        r.people[name]=p or nil
+    end
     if u.mail then r.imported[u.mail]=nil end
     r.undo=nil
     G.audit(r,"Undo • "..u.summary)
     G.changed(r,"Last credit change undone.")
 end
 
--- New receipts add to the balance. Only an explicit edit can replace totals.
-function G.post(r,raw,units,extra,editing,material,mail,actor)
-    if not G.editable(r) then return nil,"The ledger is locked." end
-    if mail and r.imported and r.imported[mail] then return nil,"This attachment was already credited." end
+function G.resolveEntry(r,raw,editing)
     local name=G.ledgerName(raw)
-    units,extra=G.number(units,10000000),G.number(extra)
-    material=material or 0
-    local rule=material>0 and r.rules and r.rules[material]
-    if not name or not units or not extra or (material>0 and not rule) then return nil,"Check the name, material and totals." end
-    if not editing and units+extra==0 then return nil,"Enter donated units or bonus tickets." end
+    if not name then return nil,"Check the character name." end
     if G.regional and not name:find(" ") then
         local n,err=G.matchDonor(r,name)
         if not n then return nil,err end
@@ -106,8 +138,24 @@ function G.post(r,raw,units,extra,editing,material,mail,actor)
     end
     local first=G.regional and name:match("^(%S+) ")
     local prior=editing or (first and r.people[first] and first) or name
-    if editing and not r.people[prior] then return nil,"This donor changed. Reopen Ledger." end
-    if prior~=name and r.people[name] then return nil,"Already credited. Use Merge in Donor tools." end
+    if editing and not r.people[prior] then return nil,"This player record changed. Reopen Entries." end
+    if prior~=name and r.people[name] then return nil,"That player already has a record. Select the duplicate in Entries > View players and choose Merge records." end
+    return name,prior
+end
+
+-- New receipts add to the balance. Only an explicit edit can replace totals.
+function G.post(r,raw,units,extra,editing,material,mail,actor)
+    if not G.editable(r) then return nil,"Entries are locked." end
+    if mail and r.imported and r.imported[mail] then return nil,"This attachment was already credited." end
+    local name=G.ledgerName(raw)
+    units,extra=G.number(units,10000000),G.number(extra)
+    material=material or 0
+    local rule=material>0 and r.rules and r.rules[material]
+    if not name or not units or not extra or (material>0 and not rule) then return nil,"Check the name, material and totals." end
+    if not editing and units+extra==0 then return nil,"Enter the number of items received or bonus tickets." end
+    local resolved,prior=G.resolveEntry(r,raw,editing)
+    if not resolved then return nil,prior end
+    name=resolved
     local p=G.copy(r.people[prior] or {bids={},proxy={},seq=0,donated=0,extra=0})
     p.materials=p.materials or {}
     local old=rule and (p.materials[material] or 0) or p.donated
@@ -127,12 +175,12 @@ end
 
 function G.combine(r,from,into)
     local p=r.people[from]
-    if not p then return nil,"Select a donor." end
+    if not p then return nil,"Select a player." end
     local updates={[from]=false}
     local text="Removed "..from
     if into then
         local target=G.ledgerName(into)
-        if not target or target==from or not r.people[target] then return nil,"Enter a different existing donor." end
+        if not target or target==from or not r.people[target] then return nil,"Enter a different existing player." end
         local q=G.copy(r.people[target])
         q.donated,q.extra=q.donated+p.donated,q.extra+p.extra
         if q.donated>10000000 then return nil,"Too many units." end
@@ -145,14 +193,66 @@ function G.combine(r,from,into)
         q.seq=q.seq+1
         updates[target]=q
         text="Merged "..from.." into "..target
-    elseif next(p.bids) then return nil,"Withdraw their bids before removing this donor." end
+    elseif next(p.bids) then return nil,"Clear their tickets and save before removing this player." end
     return creditChange(r,updates,text)
+end
+
+function G.rulePreview(r,a)
+    if r.phase~="draft" or r.inherited then return nil,"Rules are fixed." end
+    local trial={people=r.people,rules={}}
+    local used={}
+    for i=0,a.count do
+        local suffix=i==0 and "" or tostring(i)
+        local v,err=G.new(a.title,a["unit"..suffix],a["rate"..suffix],r.id)
+        if not v then return nil,err end
+        if used[v.unit:lower()] then return nil,"Choose distinct materials." end
+        used[v.unit:lower()]=true
+        if i==0 then trial.title,trial.unit,trial.rate=v.title,v.unit,v.rate
+        else trial.rules[i]={unit=v.unit,rate=v.rate} end
+        local old=i==0 and r or (r.rules or {})[i]
+        if old and old.unit:lower()~=v.unit:lower() then
+            if G.board()==r and (G.form.material or 0)==i and tonumber(G.form.donated or "0")~=0 then
+                return nil,"Save or clear the unfinished entry before changing this material."
+            end
+            for _,p in pairs(r.people) do
+                if (i==0 and p.donated or (p.materials or {})[i] or 0)>0 then
+                    return nil,"This material already has entries. Add a new rate instead."
+                end
+            end
+        end
+    end
+    -- A removed rate must not have entries, or later materials would shift.
+    for i=a.count+1,#(r.rules or {}) do
+        for _,p in pairs(r.people) do
+            if ((p.materials or {})[i] or 0)>0 then
+                return nil,r.rules[i].unit.." already has entries, so it can't be removed."
+            end
+        end
+    end
+    local ok,err=checkLedger(trial)
+    if not ok then return nil,err end
+    local count,before,after=0,0,0
+    for name in pairs(r.people) do
+        local _,x=G.balance(r,name)
+        local _,y=G.balance(trial,name)
+        if x~=y then count=count+1 end
+        before,after=before+x,after+y
+    end
+    return trial,count,before,after
 end
 
 function G.settings(r,title,unit,rate,ruleIndex)
     if r.phase~="draft" or r.inherited then return nil,"Rules are fixed after opening." end
     local checked,err=G.new(title,unit,rate,r.id)
     if not checked then return nil,err end
+    local old=ruleIndex==0 and r or (r.rules or {})[ruleIndex]
+    if old and old.unit:lower()~=checked.unit:lower() then
+        for _,p in pairs(r.people) do
+            if (ruleIndex==0 and p.donated or (p.materials or {})[ruleIndex] or 0)>0 then
+                return nil,"This material already has entries. Add a new rate instead."
+            end
+        end
+    end
     local trial={people=r.people,rate=r.rate,rules=G.copy(r.rules or {})}
     if ruleIndex>0 then
         if ruleIndex>5 then return nil,"Use up to six materials." end
@@ -198,16 +298,17 @@ function G.plan(r,name)
 end
 
 -- All bundle totals share a sequence number and commit as one transaction.
-function G.allocate(r,name,values,seq,proxy)
-    if not G.accepting(r) then return nil,"Entries are paused or closed." end
+function G.allocate(r,name,values,seq,proxy,correction)
+    if not G.accepting(r) and not (correction and G.canReduce(r,name)) then return nil,"Entries are paused or closed." end
     local p=r.people[name]
-    if not p or p.seq~=seq or #values~=#r.bundles then return nil,"Ledger changed. Review your entries." end
+    if not p or p.seq~=seq or #values~=#r.bundles then return nil,"Entries changed. Review your entries." end
     local bids,flags,total,changes={},{},0,{}
     for i in ipairs(r.bundles) do
         local n=G.number(values[i])
         if not n then return nil,"Enter a whole number for every bundle." end
         total=total+n
         local old=p.bids[i] or 0
+        if correction and n>old then return nil,"Only withdrawals are allowed during a correction." end
         if n~=old then changes[#changes+1]="#"..i.." "..old..">"..n end
         if n>0 then
             bids[i]=n
@@ -221,29 +322,33 @@ function G.allocate(r,name,values,seq,proxy)
     return true
 end
 
+function G.canReduce(r,name)
+    return G.host(r) and r.phase=="open" and G.editable(r) and r.paused and
+        G.form.reduceFor==name and G.form.donor==name and r.people[name] and
+        (r.people[name].creditRev or 0)==G.form.creditRev
+end
+
 function G.savePlan(r,name,seq)
-    if G.board()~=r or not r.people[name] or r.people[name].seq~=seq then return G.notice("Entries changed. Review the ledger.") end
+    if G.board()~=r or not r.people[name] or r.people[name].seq~=seq then return G.notice("Entries changed. Review Entries.") end
     local plan,left=G.plan(r,name)
     if not plan or left<0 then return G.notice("Use whole numbers within your available tickets.") end
-    if not G.host(r) and r.id~="demo" then
+    if not G.host(r) then
         G.submitPlan(r,plan)
         return G.render()
     end
-    local ok,err=G.allocate(r,name,plan,seq,name~=G.me and not G.guest)
+    local ok,err=G.allocate(r,name,plan,seq,name~=G.me,G.canReduce(r,name))
     if not ok then return G.notice(err) end
-    local status="Saved all entries for "..G.short(name)..". "..left.." tickets left."
-    if G.form.reduceFor==name then status="Bids saved. Return to Organize > Set totals to finish correcting the credit." end
-    G.changed(r,status)
+    local status="Saved all entries for "..G.short(name)..". "..G.countLabel(left,"ticket").." left."
+    if G.form.reduceFor==name then status="Tickets saved. Return to Entries and choose Save correction." end
+    G.changed(r)
+    G.notice(status,true)
 end
 
-function G.practice()
-    G.demo=G.new("Practice raffle","Linen cloth",5,"demo")
-    G.go("demo","Organize")
-    G.notice("Private practice. Add a prize, credit a player, open entries and choose Play as in Ledger.")
+function G.countLabel(n,noun)
+    return n.." "..noun..(n==1 and "" or "s")
 end
 
 function G.canOpen(r)
-    if r.id=="demo" then return true end
     if r.awaiting then return false end
     if not G.guild() or r.host~=G.me or G.db.boards[G.key(r)]~=r then return false end
     local old=G.db.boards[G.db.hosted]
@@ -255,13 +360,11 @@ function G.activate(r)
     if not G.canOpen(r) then return nil,"Finish the active raffle and sync its results first." end
     local ok,err=G.advance(r)
     if not ok then return nil,err end
-    if r.id~="demo" then
-        G.db.hosted=G.key(r)
-        G.peers={}
-        if r.sourceKey then
-            G.db.openedTransfers=G.db.openedTransfers or {}
-            G.db.openedTransfers[r.sourceKey]=true
-        end
+    G.db.hosted=G.key(r)
+    G.peers={}
+    if r.sourceKey then
+        G.db.openedTransfers=G.db.openedTransfers or {}
+        G.db.openedTransfers[r.sourceKey]=true
     end
     r.startAt,r.missed=nil,nil
     if r.minutes then r.deadline=GetServerTime()+60*r.minutes end
@@ -284,7 +387,7 @@ function G.resolveOffer(r)
         G.audit(draft,"Transfer confirmed by "..r.host)
         if G.board()==draft then
             G.go(G.key(draft),"Organize")
-            G.notice("Confirmed. Check the inherited ledger and open entries.")
+            G.notice("Confirmed. Check the inherited entries, then Start raffle.")
         end
     elseif r.offer~=G.me or r.rev~=draft.offerRev then
         draft.expired=true
@@ -294,7 +397,6 @@ function G.resolveOffer(r)
 end
 
 function G.cloneBoard(r,takeover)
-    if r.id=="demo" then return G.notice("Use a guild board to make a live draft.") end
     if takeover then
         local key=G.key(r)
         if G.db.boards[key]~=r or (r.offer~=G.me and r.handoff~=G.me) then return G.notice("Offer changed. Refresh the board.") end
@@ -306,9 +408,11 @@ function G.cloneBoard(r,takeover)
     end
     local new=G.create(r.title,r.unit,r.rate)
     if not new then return end
-    new.rules,new.unique=G.copy(r.rules),r.unique
+    if takeover then G.page="Organize" end
+    new.rules,new.unique,new.handIn=G.copy(r.rules),r.unique,r.handIn
     for i,b in ipairs(r.bundles) do
         assert(G.bundle(new,i,b.title,b.category,b.contents,G.copy(b.items)))
+        new.bundles[i].single,new.bundles[i].autoTitle=b.single,b.autoTitle
     end
     if takeover then
         G.db.accepted=G.db.accepted or {}
@@ -316,20 +420,20 @@ function G.cloneBoard(r,takeover)
         new.people,new.history=G.copy(r.people),G.copy(r.history)
         new.inherited,new.sourceKey=true,G.key(r)
         new.awaiting,new.offerRev=r.offer and true or nil,r.rev
-        G.audit(new,"Copied frozen ledger from "..r.host)
+        G.audit(new,"Copied frozen entries from "..r.host)
         if new.awaiting then
             G.changed(new)
             return G.retryTransfer(new)
         end
     end
-    G.changed(new,takeover and "Transfer accepted. Open entries on your new board. Ask everyone to switch." or "Copied prizes and rules to a fresh draft. Credits and results were left behind.")
+    G.changed(new,takeover and "Transfer accepted. Start raffle on your new board. Ask everyone to switch." or "Copied prizes and rules to a fresh draft. Credits and results were left behind.")
 end
 
 function G.startAll(r)
     if r.pendingRoll then return G.notice("Resolve the missed roll first.") end
     if G.runningDraw then return G.notice("A draw is already running.") end
     if G.rolling or r.phase~="locked" or not G.host(r) then return end
-    if r.id~="demo" and not G.sharedLock[r] then return G.notice("Wait for the locked ledger to finish sending.") end
+    if not G.sharedLock[r] then return G.notice("Wait for the locked entries to finish sending.") end
     G.runningDraw,G.nextDraw=r,0
     G.notice("Drawing populated bundles in order.")
 end
@@ -338,7 +442,7 @@ function G.tickEvent(now)
     if not G.db then return end
     local run=G.runningDraw
     if run and not G.rolling and now>=G.nextDraw then
-        if run.phase~="locked" or (run.id~="demo" and not G.guild()) then
+        if run.phase~="locked" or not G.guild() then
             G.runningDraw=nil
         else
             G.runningDraw=nil
@@ -371,7 +475,7 @@ function G.tickEvent(now)
         r.paused=true
         G.nextWindow(r)
         G.audit(r,"Deadline reached. Entries paused for review.")
-        G.changed(r,"Time is up. Review the ledger before locking.")
+        G.changed(r,"Time is up. Review Entries before locking.")
     end
     local shown=G.board()
     if shown and shown.deadline and shown.phase=="open" and G.visible() and
@@ -387,12 +491,10 @@ function G.reopen(r)
     G.sharedLock[r]=nil
     r.phase,r.round,r.paused,r.deadline="open",(r.round or 0)+1,nil,nil
     G.nextWindow(r)
-    if r.id~="demo" then
-        G.db.forms=G.db.forms or {}
-        G.db.forms[G.key(r)]={}
-        if G.board()==r then G.form=G.db.forms[G.key(r)] end
-    end
-    G.audit(r,"Ledger reopened before the first result.")
+    G.db.forms=G.db.forms or {}
+    G.db.forms[G.key(r)]={}
+    if G.board()==r then G.form=G.db.forms[G.key(r)] end
+    G.audit(r,"Entries reopened before the first result.")
     G.changed(r,"Entries reopened.")
 end
 
@@ -403,13 +505,13 @@ function G.redraw(r,i)
     for _,other in ipairs(r.bundles) do
         if r.unique and other.roll and other.order>b.order then return G.notice("With one win per player only the most recent draw can be repeated.") end
     end
-    if r.id~="demo" and G.db.hosted~=G.key(r) then return G.notice("Archived draws are final.") end
+    if G.db.hosted~=G.key(r) then return G.notice("Archived draws are final.") end
     G.audit(r,"Redraw #"..i.." • prior winner "..G.winner(r,i).." • ticket "..b.roll)
     b.attempt=(b.attempt or 0)+1
     b.roll,b.winner,b.order,b.manual=nil,nil,nil,nil
     r.phase="locked"
     G.sharedLock[r]=nil
-    if r.id~="demo" then G.db.finalKey=nil end
+    G.db.finalKey=nil
     G.changed(r,"Previous result logged. Draw this prize again after sync.")
 end
 
@@ -417,7 +519,6 @@ end
 -- mail body access or outgoing mail. Matching item names must be exact.
 function G.mailRows(r)
     if not G.prefs.mail then return {},"Mail preview is off. Enable it in Settings." end
-    if r.id=="demo" then return {},"Private practice never reads your mail." end
     if not (MailFrame and MailFrame:IsShown() and GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then
         return {},"Open your mailbox first, then click Scan."
     end
@@ -452,7 +553,7 @@ function G.mailRows(r)
 end
 
 function G.export(r)
-    local lines={r.title.." / "..G.status(r).." / host "..r.host.." / rev "..r.rev,
+    local lines={r.title.." / "..G.status(r).." / host "..r.host,
         r.unique and "One win per player" or "Repeat wins allowed",r.rate.." "..r.unit.." per ticket"}
     for _,s in ipairs(r.rules or {}) do lines[#lines+1]=s.rate.." "..s.unit.." per ticket" end
     for i,b in ipairs(r.bundles) do

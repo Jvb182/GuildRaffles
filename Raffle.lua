@@ -14,7 +14,9 @@ function G.number(n, limit)
 end
 
 local function titleCase(name)
-    return name:sub(1,1):upper() .. name:sub(2):lower()
+    -- Bytewise case conversion in some locales corrupts UTF-8 character names.
+    local first=name:sub(1,1):gsub("[a-z]",string.upper)
+    return first .. name:sub(2):gsub("[A-Z]",string.lower)
 end
 
 -- Forever uses both names. Addon messages can append an internal realm.
@@ -56,7 +58,7 @@ function G.matchDonor(r, first)
     end
     check(r.host)
     for name in pairs(r.people) do check(name) end
-    if r.id ~= "demo" and G.rosterMatches then
+    if G.rosterMatches then
         local matches = G.rosterMatches(first)
         for _,name in ipairs(matches) do check(name) end
     end
@@ -73,7 +75,7 @@ end
 function G.new(title, unit, rate, id)
     title, unit, rate = G.clean(title), G.clean(unit), G.number(rate)
     if title == "" or #title > 58 then return nil, "Give the raffle a name up to 58 bytes." end
-    if unit == "" or #unit > 32 or not rate or rate == 0 then return nil, "Enter a donation item and a positive number per ticket." end
+    if unit == "" or #unit > 32 or not rate or rate == 0 then return nil, "Enter an entry item and a positive number per ticket." end
     return { id = id, title = title, unit = unit, rate = rate, host = G.me,
         phase = "draft", rev = 1, people = {}, bundles = {} }
 end
@@ -188,7 +190,7 @@ end
 function G.bid(r, name, index, amount, expected, proxy)
     if r.phase ~= "open" then return nil, "Entries are closed." end
     local p = r.people[name]
-    if not p then return nil, "Ask the host to credit your donations first." end
+    if not p then return nil, "Ask the host to record your entry first." end
     if expected ~= p.seq then return nil, "Your entries changed. Check the ledger and try again." end
     amount = G.number(amount)
     if not r.bundles[index] or not amount then return nil, "Enter a whole ticket count." end
@@ -219,7 +221,7 @@ function G.cancel(r)
     if r.phase ~= "open" then return nil,"Only an empty open raffle can be cancelled." end
     for name in pairs(r.people) do
         local _,_,used = G.balance(r,name)
-        if used > 0 then return nil,"Entries have been placed. Use Lock entries to finish this raffle." end
+        if used > 0 then return nil,"Entries have been placed. Use Close entries to finish this raffle." end
     end
     r.phase = "cancelled"
     return true
@@ -243,30 +245,4 @@ function G.record(r, index, roll)
     end
     r.phase = "done"
     return true
-end
-
-function G.demoBoard()
-    local r = G.new("Moonfaire raffle", "Linen cloth", 5, "demo")
-    local prizes = {
-        { "Feathers & fur", 1, "A companion for the road and one for the workshop.", {{id=8492,qty=1},{id=4401,qty=1}} },
-        { "The tailor's trunk", 2, "", {{id=2575,qty=1},{id=4336,qty=1}} },
-        { "Leatherworker's stash", 3, "", {{id=2318,qty=20},{id=2319,qty=14},{id=783,qty=5}} },
-        { "Enchanting essentials", 3, "", {{id=10940,qty=20},{id=10938,qty=20},{id=11084,qty=1}} },
-        { "Adventurer's cache", 4, "", {{id=3914,qty=2},{id=929,qty=5}} },
-    }
-    for i, data in ipairs(prizes) do assert(G.bundle(r, i, unpack(data))) end
-    G.advance(r)
-    for _, row in ipairs({
-        { "Brindle", 40, 0, 0, 22, 0 }, { "Lunara", 15, 14, 0, 0, 6 },
-        { "Thistle", 5, 0, 16, 12, 0 }, { "Fenwick", 0, 7, 0, 4, 20 },
-        { "Maple", 12, 0, 8, 0, 3 },
-    }) do
-        local name = G.identity(row[1] .. (G.regional and " Moonfaire" or "-Moonfaire"))
-        if name ~= G.me then
-            G.credit(r, name, 350, 0)
-            for i = 1, #prizes do G.bid(r, name, i, row[i+1], i-1) end
-        end
-    end
-    G.credit(r, G.me, 210, 0)
-    return r
 end

@@ -8,7 +8,10 @@ local function box() rect(26,192,868,386,panel) end
 local function head(title,width)
     box()
     label(46,204,width or 630,34,title,21,gold)
-    button(735,206,138,30,"Back to tools",function() tab("Tools") end)
+    local origin=G.toolOrigin or "Tools"
+    if origin=="Organize" and not G.editable(G.board()) then origin="Results" end
+    local title=({Tickets="My tickets",Ledger="Entries",Organize="Entries",Results="Results",Bundles="Prizes",PrizeSetup="Prizes"})[origin] or "More"
+    button(735,206,138,30,"< "..title,function() tab(origin) end)
 end
 local function btn(x,y,w,name,fn,style) return button(x,y,w,33,name,fn,style) end
 local function input(x,y,w,key,default,len,num)
@@ -23,11 +26,13 @@ local function mode(t)
     G.render()
 end
 function G.tool(t)
+    G.toolOrigin=G.page
     G.aux={}
     mode(t)
 end
 local function clearMoney()
     local f=G.form
+    f.creditRev,f.targetPlaced=nil,nil
     f.player,f.donated,f.extra,f.donor,f.reduceFor="","0","0",nil,nil
 end
 local function rule(r,i) return i and i>0 and r.rules and r.rules[i] or r end
@@ -35,54 +40,65 @@ local function cycle(r,i) return ((i or 0)+1)%(1+#(r.rules or {})) end
 function G.donationPanel(r)
     local f=G.form
     local material=rule(r,f.material)
-    button(478,245,227,33,material.unit.."  /  "..material.rate.." per ticket",function()
-        if not r.rules or #r.rules==0 then return G.tool("Setup") end
-        f.material=cycle(r,f.material)
-        if f.donor then
+    local rate=material.unit.."  /  "..material.rate.." per ticket"
+    if not r.rules or #r.rules==0 then
+        label(210,238,300,26,rate,13,lilac)
+    else
+        button(210,236,300,26,rate.."  >",function()
             local p=r.people[f.donor]
-            if not p then clearMoney(); G.render(); return G.notice("Donor changed. Open Ledger again.") end
-            f.donated=tostring(f.material==0 and p.donated or (p.materials or {})[f.material] or 0)
-        end
-        G.notice("Material changed. Check the units before saving.")
-        G.render()
-    end,"active")
-    button(716,245,74,33,"History",function() G.tool("History") end)
-    button(798,245,73,33,"Mail",function() G.tool("Mail") end)
+            local old=p and ((f.material or 0)==0 and p.donated or (p.materials or {})[f.material] or 0) or 0
+            if tonumber(f.donated)~=old then return G.notice("Save or clear the quantity before changing materials.") end
+            f.material=cycle(r,f.material)
+            if f.donor then
+                local p=r.people[f.donor]
+                if not p then clearMoney(); G.render(); return G.notice("Player changed. Reopen Entries.") end
+                f.donated=tostring(f.material==0 and p.donated or (p.materials or {})[f.material] or 0)
+            end
+            G.notice("Material changed. Check the units before saving.")
+            G.render()
+        end,"active")
+    end
+    button(700,234,84,28,"History",function() G.tool("History") end)
+    button(790,234,82,28,"Mail",function() G.tool("Mail") end)
 end
 
 function G.donateUI(r)
     local f=G.form
     if f.donor and (not r.people[f.donor] or (r.people[f.donor].creditRev or 0)~=f.creditRev) then
-        return G.notice("This credit changed. Clear the form and choose Edit credit again.")
+        return G.notice("This credit changed. Clear the form and choose Correct totals again.")
     end
     local ok,err,name,excess=G.post(r,f.player,f.donated,f.extra,f.donor,f.material)
     if not ok then
         if excess and f.donor and r.phase=="open" then
             f.reduceFor=f.donor
+            local _,_,placed=G.balance(r,f.donor)
+            f.targetPlaced=placed-excess
             G.render()
-            return G.notice("Use Adjust entries to free "..excess.." tickets, then return to Set totals.")
+            return G.notice("Use Adjust entries to free "..excess.." tickets, then return to Save correction.")
         end
         return G.notice(err)
     end
     local _,earned=G.balance(r,name)
     G.person=name
+    G.search.term,G.search.exact="",nil
     clearMoney()
-    local suffix=G.regional and not name:find(" ") and " • Host-managed until linked in Edit credit." or " • Undo in History."
-    G.changed(r,G.short(name).." now has "..earned.." tickets"..suffix)
+    local suffix=G.regional and not name:find(" ") and " • Not found in the guild list, so saved as typed. Correct totals can rename it." or " • Undo in History."
+    G.changed(r,G.short(name).." now has "..G.countLabel(earned,"ticket")..suffix)
 end
 
 function G.helpPage()
     local settings=G.page=="Settings"
-    button(26,83,116,32,"<  Raffles",function() G.go(nil) end)
-    label(164,80,550,40,settings and "Character settings" or "Your first guild raffle",23,gold)
-    btn(722,84,172,settings and "Guide" or "Settings",function() G.go(nil,settings and "Guide" or "Settings") end)
+    button(26,83,116,32,"< Raffles",function() G.go(nil) end)
+    label(164,80,345,40,settings and "Character settings" or "GuildDraw help",23,gold)
+    btn(722,84,172,settings and "Help" or "Settings",function() G.go(nil,settings and "Guide" or "Settings") end)
+    if not settings then return G.docs() end
     if settings then
         local opts={
             {"mail","Mail preview","Allow manual scans of visible mail attachments. Nothing is collected or credited automatically."},
             {"mute","Raffle reminders","Show local notices when a host sends a last call for unused tickets.",true},
-            {"hide","Minimap gift","Use /guilddraw settings to bring back the button.",true},
-            {"offline","Guild sync","Turn off to stop sending and receiving boards. Private practice still works.",true},
-            {"guide","Show guide on startup","Open these instructions when you launch GuildDraw from the minimap."}
+            {"hide","Minimap gift","Show the purple gift button by the minimap. Left click opens GuildDraw.",true},
+            {"offline","Guild sync","Turn off to stop sending and receiving boards.",true},
+            {"guide","Show help on startup","Open the help pages the first time you open GuildDraw from the minimap each session."}
         }
         for i,row in ipairs(opts) do
             local k,name,desc,inverse=unpack(row)
@@ -92,7 +108,7 @@ function G.helpPage()
             note(44,y+31,648,45,desc)
             local on=not not G.prefs[k]
             if inverse then on=not on end
-            btn(704,y+22,164,(k=="mail" and "Mail" or k=="mute" and "Reminders" or k=="hide" and "Gift" or k=="offline" and "Sync" or "Guide").." • "..toggle(on),function()
+            btn(704,y+22,164,(k=="mail" and "Mail" or k=="mute" and "Reminders" or k=="hide" and "Gift" or k=="offline" and "Sync" or "Startup").." • "..toggle(on),function()
                 if k=="offline" and not G.prefs.offline then
                     local hosted=G.db.boards[G.db.hosted]
                     if hosted and (hosted.phase=="open" or hosted.phase=="locked" or G.db.finalKey) then
@@ -111,22 +127,19 @@ function G.helpPage()
     else
         rect(26,144,425,422,panel); rect(466,144,428,422,panel)
         for i,s in ipairs({
-            {"Place your tickets","Open your host’s raffle and check tickets left. If your name is missing from Ledger, ask the host to credit your full character name.",
-             "Browse Bundles. Click an item to inspect it. Open Tickets to split your entries, then confirm them together.",
-             "Wait for Entry confirmed. Check Ledger before the deadline. Results shows every winner and ticket.",
-             "Try 42 tickets",G.demoStart},
-            {"Run a raffle","Start with a private draft. Use Raffle settings for rates, then add prizes and record each donation once.",
-             "Open entries. For a guest without GuildDraw, select their name in Ledger and choose Place entries.",
-             "Review outstanding tickets before locking. Draw winners and mark deliveries in Results. Reuse prizes with Copy raffle.",
-             "Practice from scratch",G.practice}
+            {"Enter a raffle","Open your host’s raffle. Check Entries for recorded items. If any are missing, give the host your full character name.",
+             "Browse Prizes. Use My tickets to split your tickets between bundles. Choose Save tickets to submit.",
+             "Wait for host confirmation. Check your totals in Entries and see the winners in Results."},
+            {"Host a raffle","Choose New raffle, set the ticket rate and add prizes. Choose Start raffle and confirm.",
+             "Use Announce for a guild chat invitation. Record items in Entries. Players place tickets in My tickets.",
+             "Choose Close entries, review and confirm. In Results, draw winners, choose Announce winners and mark deliveries."},
         }) do
             local x=i==1 and 46 or 486
             label(x,158,380,35,s[1],19,mint)
             for j=1,3 do
-                label(x,202+(j-1)*93,25,78,j,18,gold)
-                note(x+32,202+(j-1)*93,345,78,s[j+1])
+                label(x,202+(j-1)*114,25,78,j,18,gold)
+                note(x+32,202+(j-1)*114,345,78,s[j+1])
             end
-            btn(x,506,376,s[5],s[6],"active")
         end
     end
 end
@@ -135,146 +148,443 @@ local function tickets(r)
     box()
     local name=G.actor(r)
     local p=r.people[name]
-    label(46,205,456,30,G.proxy and "Placing for "..G.short(name) or "My tickets",20,gold)
-    if G.proxy then btn(663,204,206,"Back to my entries",function() G.proxy=nil; G.render() end) end
-    if not p or select(2,G.balance(r,name))==0 then
-        note(66,296,750,90,"You have no tickets yet. Ask the host to check your donation and link the credit to "..G.short(name)..".")
-        btn(68,412,180,"Check ledger",function() tab("Ledger") end)
+    local _,earned=G.balance(r,name)
+    local heading=label(46,205,(G.host(r) and G.form.reduceFor==name) and 450 or 610,30,G.proxy and "Placing for "..G.short(name) or "My tickets",20,gold)
+    if not p or earned==0 then
+        local draft=r.phase=="draft" and G.editable(r)
+        local open=G.accepting(r)
+        local paused=r.phase=="open" and not open
+        local title,help
+        if open or draft then
+            title="You have no tickets yet"
+            local received=p and p.donated or 0
+            local amount=(r.rate-received)..(received>0 and " more " or " ")..r.unit
+            if r.demo then
+                help="This is a practice raffle. Do not send items. Open Winter Cloth Drive to try placing tickets."
+            elseif G.host(r) then
+                help="In Entries, record "..amount.." for "..G.short(name).." to earn one ticket."
+            else
+                help="You need "..amount.." for one ticket. "..G.handInText(r)..". "..G.short(r.host).." records your entry."
+            end
+            if not r.demo then
+                help=help..(draft and " You can place tickets once entries open." or
+                    " Then choose a prize, enter your ticket total and click Save tickets.")
+            end
+        elseif paused or r.awaiting then
+            title="Entries are paused"
+            help="Wait for the host to resume entries. Check Entries for items already recorded."
+        else
+            title="No tickets earned in this raffle"
+            help="Entries are closed. You can still check Entries and review the prizes."
+        end
+        label(46,254,800,38,title,19,mint)
+        line(46,304,800,r.rate.." "..r.unit.." = 1 ticket",lilac)
+        note(46,342,780,82,help)
+        if open and not G.host(r) and not r.demo then
+            line(46,429,800,"Already turned in items? Check Entries or ask the host to verify your character name.",muted)
+        end
+        btn(46,482,180,"Check entries",function() G.checkLedger(name) end,"active")
+        btn(241,482,180,"Rules & rates",function() G.tool("Rules") end)
+        if G.host(r) and (draft or open) then
+            btn(436,482,180,"Record entries",function() tab("Organize") end,"gold")
+        end
         return
     end
-    if G.form.reduceFor==name then btn(506,204,143,"Edit credit",function() tab("Organize") end) end
+    if G.host(r) and G.form.reduceFor==name then btn(506,204,143,"Correct totals",function() tab("Organize") end,"active")
+    elseif not G.proxy then btn(666,204,205,"How I earned tickets",function() G.person=name; G.tool("Breakdown") end) end
     local seq=p.seq
+    -- Drop edits made against an older ledger before any field reads them.
+    G.plan(r,name)
     local stalled=G.unverified[G.key(r)]
-    local enabled=G.accepting(r) and not G.pending and not stalled
-    local first=page("plan",#r.bundles,6,755,245)
-    line(46,243,295,"BUNDLE",lilac)
-    line(359,243,110,"CONFIRMED",lilac)
-    line(502,243,160,"NEW TOTAL",lilac)
+    local reducing=G.canReduce(r,name)
+    local enabled=(G.accepting(r) or reducing) and not G.pending and not stalled
+    local first=page("plan",#r.bundles,6,755,264)
+    line(46,237,815,reducing and "Paused • Reduce placements only. Save, then return to the correction." or enabled and "Type a total for each prize. Odds update as you type. Nothing counts until you save."
+        or "These are confirmed totals. Choose a prize to see its items and entries.",muted)
+    line(46,264,190,"PRIZE",lilac)
+    local over=r.phase=="done" or r.phase=="cancelled"
+    if not over then line(248,264,100,"ODDS",lilac) end
+    line(354,264,122,"CONFIRMED",lilac)
+    if enabled then line(500,264,160,"NEW TOTAL",lilac) end
+    if G.proxy and not reducing and G.form.reduceFor~=name then btn(675,204,194,"Done",function() tab("Ledger") end,"active") end
+    local controls,reset,submit={}
     local summary=label(46,526,434,34,"",15,mint)
     local function update()
         local _,left,changes=G.plan(r,name)
-        summary:SetText(stalled and "Unconfirmed. Refresh while the host is online." or not enabled and (G.pending and "Waiting for host approval…" or "Entries are closed or paused.") or
-            (not left and "Enter whole numbers." or left<0 and ("Remove "..(-left).." tickets to continue.") or (left.." left  •  "..changes.." edited across all pages")))
+        -- The ticket count leads the page so nobody has to hunt for it.
+        local who=G.proxy and (G.short(name).." has ") or "You have "
+        local count=who..G.countLabel(earned,"ticket")
+        local color=left and left>0 and gold or left==0 and mint or "ff968e"
+        if r.phase=="done" or r.phase=="locked" or r.phase=="cancelled" then
+            -- Once entries close, what matters is the outcome, not ticket counts.
+            local wins=0
+            for _,b in ipairs(r.bundles) do if b.winner==name then wins=wins+1 end end
+            if wins>0 then heading:SetText((G.proxy and G.short(name).." won " or "You won ")..G.countLabel(wins,"prize")); color=gold
+            elseif r.phase=="locked" then heading:SetText("Entries closed   •   drawing in progress"); color=muted
+            else heading:SetText(r.phase=="cancelled" and "This raffle was cancelled" or "No wins this time"); color=muted end
+        elseif r.phase=="draft" then heading:SetText(count.."   •   raffle not started yet"); color=muted
+        elseif not G.accepting(r) and not reducing then heading:SetText(count.."   •   entries paused"); color=muted
+        elseif not left then heading:SetText(count)
+        elseif left>0 then heading:SetText(count.."   •   "..left.." to place")
+        elseif left==0 then
+            heading:SetText(count.."   •   "..(changes>0 and "all placed, not saved" or "all placed"))
+            if changes>0 then color=gold end
+        else heading:SetText(count.."   •   "..(-left).." too many") end
+        heading:SetTextColor(U.rgb(color))
+        if enabled then
+            G.previewBalance(r,name,left,changes)
+            for _,refresh in ipairs(controls) do refresh(left) end
+            U.styleButton(reset,nil,changes~=0)
+            U.styleButton(submit,left and left>=0 and "gold" or nil,changes~=0)
+        end
+        if enabled and left and G.host(r) and G.form.reduceFor==name and G.form.targetPlaced then
+            local need=earned-left-G.form.targetPlaced
+            if need>0 then
+                summary:SetText("Free "..need.." more • Target "..G.form.targetPlaced.." placed or fewer")
+            else
+                summary:SetText(changes>0 and "Ready • Save tickets, then finish the correction." or "Ready • Choose Correct totals to finish.")
+            end
+            return
+        end
+        summary:SetText(stalled and "Unconfirmed. Refresh while the host is online." or not enabled and (G.pending and "Waiting for host confirmation…" or r.phase=="done" and ""
+            or r.phase=="locked" and "Entries are closed. The host is drawing winners." or r.phase=="cancelled" and "The host cancelled this raffle."
+            or r.phase=="draft" and "Tickets can be placed once the raffle starts."
+            or "Entries are paused. Tickets can't change right now.") or
+            (not left and "Enter whole numbers." or left<0 and ("Remove "..(-left).." tickets to continue.") or
+            (changes==0 and (left==earned and "Nothing placed yet" or "Saved") or
+            (changes..(changes==1 and " unsaved change" or " unsaved changes")..(#r.bundles>6 and " in total" or "").."  •  choose Save tickets"))))
     end
-    update()
     for j=1,6 do
         local i=first+j
         local b=r.bundles[i]
         if b then
-            local y=276+(j-1)*40
-            local row=button(46,y,290,32,b.title,function() U.showBundle(i) end)
-            line(363,y,112,p.bids[i] or 0)
+            local y=294+(j-1)*37
+            U.prizeIcon(46,y+3,26,b)
+            local rows,total=G.entries(r,i)
+            local n=p.bids[i] or 0
+            local excluded=n>0
+            for _,entry in ipairs(rows) do if entry.name==name then excluded=false; break end end
+            local chance=label(247,y,enabled and 54 or 98,32,over and "" or excluded and "Already won" or U.odds(n,total),13,mint)
+            if not enabled then line(505,y,350,(b.winner==name and "You won" or b.winner and "Winner • "..G.short(b.winner) or total.." eligible tickets"),muted) end
+            button(79,y,161,32,b.title,function() U.showBundle(i) end)
+            label(354,y,105,32,p.bids[i] or 0,14,white,"CENTER")
             if enabled then
                 local k=name..":"..i
-                local f=field(505,y,105,k,p.bids[i] or 0,6,true,G.amounts)
-                local function mark()
-                    row.caption:SetText((tonumber(G.amounts[k] or p.bids[i] or 0)~=(p.bids[i] or 0) and "Edited • " or "")..b.title)
+                local f=field(503,y,100,k,p.bids[i] or 0,6,true,G.amounts)
+                f.afterEdit=update
+                local function step(delta)
+                    local current=tonumber(f:GetText()) or 0
+                    G.amounts[k]=tostring(math.min(100000,math.max(0,current+delta)))
+                    G.render()
                 end
-                mark()
-                f.afterEdit=function() mark(); update() end
-                button(626,y,90,32,"Rest",function()
+                local minus=button(465,y,32,32,"-",function() step(-1) end)
+                local plus=button(609,y,32,32,"+",not reducing and function() step(1) end or nil)
+                local rest=button(660,y,111,32,"Use rest",not reducing and function()
                     local a,left=G.plan(r,name)
                     if a then G.amounts[k]=tostring(math.max(0,left+a[i])); G.render() end
-                end)
-                button(728,y,74,32,"Clear",function() G.amounts[k]="0"; G.render() end)
-            else line(509,y,150,p.bids[i] or 0,muted) end
+                end or nil)
+                local clear=button(781,y,88,32,"Clear",function() G.amounts[k]="0"; G.render() end)
+                controls[#controls+1]=function(left)
+                    local new=G.number(f:GetText())
+                    -- Changed rows show their preview odds in gold until saved.
+                    chance:SetText(new and U.odds(new,total-n+new) or "—")
+                    chance:SetTextColor(U.rgb(new~=n and gold or mint))
+                    U.styleButton(minus,nil,new~=nil and new>0)
+                    U.styleButton(clear,nil,new~=0)
+                    local canAdd=not reducing and left~=nil and left>0
+                    U.styleButton(plus,nil,canAdd)
+                    U.styleButton(rest,nil,canAdd)
+                end
+            end
         end
     end
     if enabled then
-        btn(504,526,135,"Reset edits",function() G.amounts={}; G.render() end)
-        btn(651,526,218,"Confirm all entries",function() G.savePlan(r,name,seq) end,"gold")
+        reset=btn(504,526,135,"Reset edits",function()
+            for i in ipairs(r.bundles) do G.amounts[name..":"..i]=nil end
+            G.render()
+        end)
+        submit=btn(651,526,218,"Save tickets",function() G.savePlan(r,name,seq) end,"gold")
+    elseif stalled then
+        btn(651,526,218,"Refresh entries",function()
+            G.discover()
+            G.notice("Waiting for a fresh copy of the entries from the host.")
+        end,"active")
     end
+    update()
 end
 
 local function tools(r)
-    local list={}
-    local function add(k,t) list[#list+1]={k,t} end
-    if G.host(r) and not r.awaiting and not r.offer then
-        add("Setup","Raffle settings")
-        if G.editable(r) then
-            add("Donors","Donor tools")
-            add("Mail","Import mail")
-            if r.phase=="draft" and not r.inherited then add("Prizes","Manage prizes") end
+    local function group(x,title)
+        rect(x,193,426,384,panel)
+        label(x+18,208,390,29,title,18,gold)
+        local y=249
+        return function(key,caption,hint)
+            btn(x+18,y,166,caption,function() G.tool(key) end,"active")
+            label(x+196,y-5,215,44,hint,13,muted,"LEFT",true)
+            y=y+53
         end
-        if r.phase=="open" then add("Review","Review entries"); if r.id~="demo" then add("Team","Host & assistant") end end
-        if r.phase=="locked" or r.phase=="done" then add("Draw","Draw controls") end
-        if r.id~="demo" then add("Copy","Copy raffle") end
-    elseif G.host(r) and (r.offer or r.awaiting) then add("Handoff","Transfer status")
-    elseif r.assistant==G.me and G.accepting(r) then add("Assist","Credit a donor") end
-    if r.offer==G.me or r.handoff==G.me then add("Transfer","Accept hosting") end
-    add("History","History & undo")
-    add("Export","Copy report")
-    add("Rules","Rules & rates")
-    add("Help","Guide & settings")
-    label(28,198,836,38,"Raffle tools",22,gold)
-    for i,v in ipairs(list) do
-        btn(29+((i-1)%3)*293,248+math.floor((i-1)/3)*65,276,v[2],function() G.tool(v[1]) end,"active")
     end
-    note(30,508,825,52,"Follow the raffle from draft to delivery. Host actions are recorded in History. Use Copy report for a shareable text summary.")
+    local host=G.host(r)
+    local add=group(26,host and "Host controls" or "How this raffle works")
+    if host then
+        if r.awaiting or r.offer then
+            add("Handoff","Transfer status","Check who has control of this raffle.")
+        else
+            if r.phase=="open" then
+                add("Review","Review entries","Pause, remind players or lock entries.")
+            elseif r.phase=="locked" or r.phase=="done" then
+                add("Draw","Draw controls",r.phase=="locked" and "Draw all prizes or check a roll." or "Check or correct a result.")
+            end
+            if G.editable(r) then
+                add("Mail","Import mail","Review attachments without collecting mail.")
+                if r.phase=="open" then add("Team","Host & assistant","Assign help or transfer hosting.") end
+            end
+            add("Copy","Copy raffle","Reuse prizes and rates in a new draft.")
+        end
+    else
+        local rows=1
+        if r.offer==G.me or r.handoff==G.me then rows=rows+1; add("Transfer","Accept hosting","Review the handoff from the host.") end
+        if r.assistant==G.me and G.accepting(r) then rows=rows+1; add("Assist","Record an entry","Submit an entry to the host.") end
+        add("Rules","Rules & rates","See all materials and how tickets are earned.")
+        local top=249+53*rows+10
+        note(44,top,390,60,r.unique and "You can win once. Winners are skipped in later draws." or "You can win more than once. Each prize has its own draw.")
+    end
+    local info=group(468,host and "Rules and records" or "Records and help")
+    if host then info("Rules","Rules & rates","See what players can earn and win.") end
+    info("History",host and "History & undo" or "History",host and "Review changes and undo eligible credits." or "Review recent changes from the host.")
+    info("Export","Copy report","Copy the prize list, results or history.")
+    info("Help","Help & settings","Read how raffles work or change character settings.")
+end
+
+-- Draft settings: one panel, one Save settings button.
+-- Left: name and materials. Right: winners, hand-in and optional timing.
+local function draftSetup(r)
+    local f=G.form
+    local d=f.rulesDraft or {title=r.title,count=#(r.rules or {})}
+    for i=0,d.count do
+        local k=i==0 and "" or tostring(i)
+        local m=i==0 and r or (r.rules or {})[i]
+        d["unit"..k]=d["unit"..k] or (m and m.unit or "")
+        d["rate"..k]=d["rate"..k] or tostring(m and m.rate or 1)
+    end
+    if d.unique==nil then d.unique=r.unique and true or false end
+    d.handIn=d.handIn or r.handIn or "Ask host"
+    if d.openMode==nil then
+        local now=GetServerTime()
+        if r.startAt then
+            local t,today=date("*t",r.startAt),date("*t",now)
+            local h=t.hour%12
+            d.openMode,d.day="time",t.day==today.day and 0 or 1
+            d.openHour,d.openMin,d.ampm=tostring(h==0 and 12 or h),string.format("%02d",t.min),t.hour>=12 and "PM" or "AM"
+        else
+            d.openMode,d.day,d.openHour,d.openMin,d.ampm="start",0,"8","00","PM"
+        end
+        d.pauseMode=r.minutes and "after" or "never"
+        d.pauseHours=tostring(r.minutes and math.floor(r.minutes/60) or 2)
+        d.pauseMins=tostring(r.minutes and r.minutes%60 or 0)
+    end
+    local function redraw() f.rulesDraft=d; G.confirm=nil; G.render() end
+
+    label(46,204,300,32,"Raffle settings",21,gold)
+    btn(530,198,160,"Go to prizes",function() tab("PrizeSetup") end,#r.bundles==0 and "gold" or "active")
+    if #r.bundles==0 or G.hasWork(r,f) then btn(700,198,172,"Start raffle")
+    else G.openEntriesButton(r,700,198,172) end
+
+    -- Left column: name and materials.
+    line(46,244,100,"Name")
+    local title=field(150,242,370,"title",r.title,58,false,d)
+    line(46,282,100,"Materials")
+    local yNext=280+(d.count+1)*36
+    local preview=label(d.count<5 and 330 or 150,yNext,190,32,"",13,lilac)
+    local function update()
+        f.rulesDraft=d
+        local trial,n,x,y=G.rulePreview(r,d)
+        if trial and n>0 then preview:SetText(n.." affected • "..x.." to "..y.." tickets")
+        elseif trial then preview:SetText(d.rate.." "..d.unit.." = 1 ticket"..(d.count>0 and ("  +"..d.count.." more") or ""))
+        elseif d.count>0 and G.clean(d["unit"..d.count])=="" then preview:SetText("Enter a material or remove it")
+        else preview:SetText("Check materials and rates") end
+    end
+    title.afterEdit=update
+    preview:SetText(d.rate.." "..d.unit.." = 1 ticket"..(d.count>0 and ("  +"..d.count.." more") or ""))
+    if f.rulesDraft then update() end
+    for i=0,d.count do
+        local k=i==0 and "" or tostring(i)
+        local y=280+i*36
+        field(150,y,180,"unit"..k,"",32,false,d).afterEdit=update
+        field(338,y,60,"rate"..k,1,6,true,d).afterEdit=update
+        label(404,y,72,32,"per ticket",12,muted)
+        if i>0 then
+            button(482,y,30,32,"X",function()
+                for j=i,d.count-1 do
+                    d["unit"..j],d["rate"..j]=d["unit"..(j+1)],d["rate"..(j+1)]
+                end
+                d["unit"..d.count],d["rate"..d.count]=nil,nil
+                d.count=d.count-1
+                G.notice("Material removed. Choose Save settings to keep this change.")
+                redraw()
+            end,"red")
+        end
+    end
+    if d.count<5 then btn(150,yNext,170,"+ Add material",function() d.count=d.count+1; redraw() end) end
+
+    -- Right column: rules everyone sees, then optional timing.
+    rect(540,240,1,330,"353850","BORDER")
+    line(556,234,200,"Winners")
+    button(556,262,152,28,"Repeat wins",function() d.unique=false; redraw() end,not d.unique and "active" or "quiet")
+    button(716,262,156,28,"One win each",function() d.unique=true; redraw() end,d.unique and "active" or "quiet")
+    line(556,294,200,"Hand-in")
+    for i,method in ipairs({"Ask host","Mail","Trade","Either"}) do
+        button(556+(i-1)*80,322,76,28,method,function() d.handIn=method; redraw() end,d.handIn==method and "active" or "quiet")
+    end
+    rect(556,360,316,1,"353850","BORDER")
+    label(556,366,140,26,"Timing (optional)",15,gold)
+    label(704,366,168,26,d.openMode=="time" and "Be online at that time" or "Uses your local time",12,d.openMode=="time" and gold or muted,"RIGHT")
+    label(556,396,58,26,"Opens",13,white)
+    button(616,394,126,28,"When I start",function() d.openMode="start"; redraw() end,d.openMode=="start" and "active" or "quiet")
+    button(748,394,124,28,"At a set time",function() d.openMode="time"; redraw() end,d.openMode=="time" and "active" or "quiet")
+    local pY=432
+    if d.openMode=="time" then
+        button(616,428,80,28,"Today",function() d.day=0; redraw() end,d.day==0 and "active" or "quiet")
+        button(702,428,96,28,"Tomorrow",function() d.day=1; redraw() end,d.day==1 and "active" or "quiet")
+        field(616,462,46,"openHour","8",2,true,d).afterEdit=function() f.rulesDraft=d end
+        label(664,462,10,32,":",15,white,"CENTER")
+        field(676,462,46,"openMin","00",2,true,d).afterEdit=function() f.rulesDraft=d end
+        button(728,463,56,30,d.ampm,function() d.ampm=d.ampm=="AM" and "PM" or "AM"; redraw() end,"active")
+        pY=502
+    end
+    label(556,pY+2,58,26,"Pauses",13,white)
+    button(616,pY,126,28,"Never",function() d.pauseMode="never"; redraw() end,d.pauseMode=="never" and "active" or "quiet")
+    button(748,pY,124,28,"After a time",function() d.pauseMode="after"; redraw() end,d.pauseMode=="after" and "active" or "quiet")
+    if d.pauseMode=="after" then
+        local y=pY+34
+        field(616,y,46,"pauseHours","2",3,true,d).afterEdit=function() f.rulesDraft=d end
+        label(665,y,24,32,"h",13,muted)
+        field(692,y,46,"pauseMins","0",2,true,d).afterEdit=function() f.rulesDraft=d end
+        label(744,y,80,32,"min",13,muted)
+    end
+
+    -- One save for the whole page.
+    btn(46,534,120,"Undo edits",function() G.confirm,f.rulesDraft=nil,nil; G.notice(""); G.render() end)
+    btn(174,534,180,G.confirm=="rates" and "Confirm" or "Save settings",function()
+        local v,count,old,new=G.rulePreview(r,d)
+        if not v then return G.notice(count) end
+        local now=GetServerTime()
+        local startAt
+        if d.openMode=="time" then
+            local h,mn=tonumber(d.openHour or ""),tonumber(d.openMin or "")
+            if not h or h<1 or h>12 or not mn or mn<0 or mn>59 then return G.notice("Enter an opening time such as 7 : 30, then AM or PM.") end
+            local t=date("*t",now)
+            startAt=time({year=t.year,month=t.month,day=t.day+(d.day or 0),hour=h%12+(d.ampm=="PM" and 12 or 0),min=mn,sec=0})
+            if startAt<=now then return G.notice("Pick an opening time later than now.") end
+            local saved=f.rulesDraft; f.rulesDraft=nil
+            local busy=#r.bundles==0 or G.hasWork(r,f)
+            f.rulesDraft=saved
+            if busy then return G.notice("Add your prizes and finish open edits before setting an opening time.") end
+        end
+        local minutes
+        if d.pauseMode=="after" then
+            local h,mn=tonumber(d.pauseHours or ""),tonumber(d.pauseMins or "")
+            if not h or not mn or h<0 or mn<0 or mn>59 or h*60+mn==0 then return G.notice("Enter how long entries stay open, for example 2 h 0 min.") end
+            minutes=h*60+mn
+        end
+        if count>0 and G.confirm~="rates" then
+            G.confirm="rates"; G.render()
+            return G.notice("Recalculate "..count.." players? "..old.." to "..new.." tickets in total.")
+        end
+        G.confirm,f.rulesDraft=nil,nil
+        r.title,r.unit,r.rate,r.rules=v.title,v.unit,v.rate,v.rules
+        r.unique=d.unique or nil
+        r.handIn=d.handIn~="Ask host" and d.handIn or nil
+        if startAt~=r.startAt then r.startAt,r.missed=startAt,nil end
+        r.minutes=minutes
+        G.audit(r,"Settings saved • "..v.rate.." "..v.unit.." • "..old.." to "..new.." tickets")
+        local timing=r.startAt and (" Opens "..date("%a %I:%M %p",r.startAt).." your time. Stay online then.") or ""
+        G.changed(r,"Settings saved."..(new>0 and (" Players now have "..G.countLabel(new,"ticket").." in total.") or "")..timing)
+    end,f.rulesDraft and "gold" or "active")
+    if f.rulesDraft then label(362,538,170,26,"Unsaved changes",13,gold) end
 end
 
 local function setup(r)
-    head("Raffle settings")
+    box()
+    if r.phase=="draft" and not r.inherited then return draftSetup(r) end
+    label(46,204,374,34,"Raffle setup",21,gold)
     local a=G.aux
-    local editable=r.phase=="draft" and not r.inherited
-    local i=a.material or 0
-    local src=rule(r,i)
-    local function pick(n)
-        a.material=n; a.unit=nil; a.rate=nil
-        G.render()
+    note(46,252,355,70,"Names, rates and repeat-win rules are fixed after opening.")
+    line(46,330,378,r.rate.." "..r.unit.." per ticket",gold)
+    line(46,366,378,r.unique and "One prize per player" or "Repeat wins allowed",mint)
+    btn(46,416,288,"See rules and rates",function() G.tool("Rules") end)
+    if not G.editable(r) then return end
+    local now=GetServerTime()
+    local function remaining(t) return math.max(0,math.ceil((t-now)/60)) end
+    local paused=r.paused or false
+    local state=paused and "paused" or "open"
+    if a.timerState~=state then
+        a.timerState,a.minutes=state,nil
+        if G.confirm=="timer" or G.confirm=="untimed" then G.confirm=nil end
     end
-    if editable then
-        line(46,248,365,"Raffle name")
-        input(46,278,360,"title",r.title,58)
-        line(46,315,205,"Material "..(i+1))
-        line(300,315,106,"Per ticket")
-        input(46,345,243,"unit",i>#(r.rules or {}) and "" or src.unit,32)
-        input(300,345,106,"rate",src.rate,6,true)
-        btn(46,390,170,"Next material",function() pick(cycle(r,i)) end)
-        btn(226,390,180,"Add rate",function() pick(#(r.rules or {})+1) end)
-        note(46,431,368,56,"Save each rate before switching materials. Changing a rate recalculates everyone’s tickets.")
-        btn(46,514,170,"Save settings",function()
-            local ok,err=G.settings(r,a.title,a.unit,a.rate,i)
-            if not ok then return G.notice(err) end
-            G.audit(r,"Rules saved • "..a.unit.." / "..a.rate)
-            G.changed(r,"Saved settings and recalculated ticket balances.")
-        end,"gold")
-        btn(226,514,180,r.unique and "One win each" or "Repeat wins",function()
-            r.unique=not r.unique or nil
-            G.changed(r,r.unique and "Prior winners will be excluded." or "Repeat winners allowed.")
-        end,"active")
+    if r.phase~="open" then return end
+    local timed=r.deadline and r.deadline>now
+    label(461,248,398,30,paused and "Entries are paused" or "Entries are open",18,paused and gold or mint)
+    local status=timed and ("Current timer • "..remaining(r.deadline).." min left") or r.deadline and "Time is up" or "No timer set"
+    line(461,281,398,status,lilac)
+    note(461,312,398,50,paused and "Resume to let players change tickets again. To finish now, choose Review entries." or "Set a timer to pause entries automatically. When it ends, entries pause so you can review them, then you choose Close entries.")
+    line(461,370,282,paused and "Minutes to stay open" or "Minutes from now")
+    local minutes=input(754,368,104,"minutes",r.minutes or 5,5,true)
+    local function apply(key)
+        if not G.host(r) or not G.editable(r) or r.phase~="open" or (r.paused or false)~=paused then return G.render() end
+        local n=key=="untimed" and 0 or G.number(a.minutes)
+        if not n or (key=="timer" and n==0) then return G.notice("Enter at least 1 minute.") end
+        if G.confirm~=key then G.confirm=key; return G.render() end
+        G.confirm=nil
+        r.minutes=n>0 and n or nil
+        r.deadline=r.minutes and GetServerTime()+n*60 or nil
+        if paused then G.nextWindow(r); r.paused=nil end
+        local msg=(paused and "Entries resumed" or "Entries open")..(n>0 and " • Pause in "..n.." min." or " • No timer.")
+        G.audit(r,msg)
+        G.changed(r,msg)
+    end
+    local pending=G.confirm=="timer" or G.confirm=="untimed"
+    local hint=label(461,408,398,49,"",14,lilac,"LEFT",true)
+    if pending then
+        local action=paused and "Resume entries now" or "Keep entries open"
+        hint:SetText(action..(G.confirm=="timer" and " and pause in "..a.minutes.." min?" or " without a timer?"))
+        btn(461,466,197,"Confirm",function() apply(G.confirm) end,"gold")
+        btn(667,466,192,"Cancel",function() G.confirm=nil; G.render() end)
     else
-        note(46,252,355,70,"Names, rates and repeat-win rules are fixed after opening.")
-        btn(46,345,288,"See rules and rates",function() G.tool("Rules") end)
+        local timer=btn(461,466,197,"",function() apply("timer") end,"gold")
+        local function update()
+            local n=G.number(a.minutes)
+            timer.caption:SetText((paused and "Resume for " or "Set timer for ")..(n or 0).." min")
+            hint:SetText(n and n>0 and (paused and "The timer starts when you resume. Entries pause again when it ends." or "Choose Review entries to finish early.") or "Enter at least 1 minute for a timed opening.")
+        end
+        minutes.afterEdit=update
+        update()
+        if paused or r.deadline then
+            btn(667,466,192,paused and "Resume without timer" or "Remove timer",function() apply("untimed") end,"active")
+        end
     end
-    label(461,248,390,30,"Schedule",18,mint)
-    note(461,284,398,60,"Times are in minutes from now. Stay online. The cutoff pauses bidding for review.")
-    if editable then
-        line(461,350,230,"Open in (0 for manual)")
-        input(754,348,104,"start","0",5,true)
+    btn(461,518,398,"Review entries",function() G.tool("Review") end,"active")
+
+end
+
+function G.togglePause(r)
+    if not G.host(r) or not G.editable(r) or r.phase~="open" then return end
+    if not r.paused and #G.pendingNames(r)>0 and G.confirm~="pause" then
+        G.confirm="pause"
+        G.render()
+        return G.notice("Pending requests will be rejected. Click Pause again to confirm.")
     end
-    if G.editable(r) and r.id~="demo" then
-        line(461,392,280,"Duration (0 for no deadline)")
-        input(754,390,104,"minutes",r.minutes or 0,5,true)
-        local text=r.startAt and ("Opens in "..math.max(0,math.ceil((r.startAt-GetServerTime())/60)).." min") or (r.missed and "Missed • reschedule" or G.status(r))
-        line(461,435,398,text.."  •  "..(r.minutes or 0).." min duration",gold)
-        confirm("timer","Set schedule",460,512,180,function()
-            local start,duration=G.number(a.start or "0"),G.number(a.minutes)
-            if not start or not duration then return G.notice("Enter minutes or zero.") end
-            if start>0 and (#r.bundles==0 or G.hasWork(r,G.form)) then return G.notice("Finish your prizes and credits before scheduling.") end
-            r.missed=nil
-            r.startAt=start>0 and GetServerTime()+start*60 or nil
-            r.minutes=duration>0 and duration or nil
-            if not editable then r.deadline=r.minutes and GetServerTime()+duration*60 or nil end
-            G.audit(r,"Schedule updated • duration "..duration.." min")
-            G.changed(r,"Schedule saved. The host must be online.")
-        end)
-    end
+    G.confirm=nil
+    G.nextWindow(r)
+    r.paused=not r.paused or nil
+    if not r.paused and r.deadline and r.deadline<=GetServerTime() then r.deadline=nil end
+    G.audit(r,r.paused and "Entries paused" or "Entries resumed")
+    G.changed(r,r.paused and "Ticket placement paused." or "Ticket placement resumed.")
 end
 
 local function review(r)
-    head("Review before locking",450)
-    if r.id~="demo" then btn(545,205,170,"Check sync",function() G.checkSync(r) end,"active") end
+    head("Review before closing entries",450)
+    btn(545,205,170,"Check sync",function() G.checkSync(r) end,"active")
     local names=G.names(r)
     local pending=G.pendingNames(r)
     local unspent,total,empty,seen=0,0,0,0
@@ -291,7 +601,7 @@ local function review(r)
         if x==y then return a<b end
         return x>y
     end)
-    line(46,242,664,total.." placed   /   "..unspent.." left   /   "..empty.." empty prizes   /   "..seen.." of "..#names.." on rev "..r.rev,gold)
+    line(46,242,664,total.." placed   /   "..unspent.." left   /   "..G.countLabel(empty,"empty prize").."   /   "..seen.." of "..#names.." players have the latest board",gold)
     local offset=page("review",#names,6,752,241)
     for j=1,6 do
         local n=names[offset+j]
@@ -299,93 +609,179 @@ local function review(r)
             local y=274+(j-1)*32
             local left,_,used=G.balance(r,n)
             local peer=G.peers[n]
-            local state=n==G.me and "Host" or (G.regional and not n:find(" ") and "Host-managed" or "No receipt • status unknown")
-            if peer and peer.id==r.id and peer.window==(r.window or 0) and r.id~="demo" then
-                state="v"..G.version.."  /  "..(peer.state=="pending" and "pending" or peer.rev==r.rev and "current" or "older").." rev "..peer.rev.."  /  "..math.floor(GetTime()-peer.time).."s ago"
+            local state=n==G.me and "You" or (G.regional and not n:find(" ") and "Saved as typed" or "Not heard from yet")
+            if peer and peer.id==r.id and peer.window==(r.window or 0) then
+                state=(peer.state=="pending" and "Saving tickets" or peer.rev==r.rev and "Up to date" or "Has an older copy").."  •  "..math.floor(GetTime()-peer.time).."s ago"
             end
             line(46,y,216,n)
             line(272,y,183,used.." placed • "..left.." left",left>0 and gold or mint)
             line(468,y,393,state,muted)
         end
     end
-    if #pending>0 then
-        note(46,470,816,43,"Lock blocked • "..#pending.." pending, including "..pending[1]..". Wait for the bid or check sync. Pausing rejects unconfirmed bids.")
+    if G.confirm=="cancelAll" then
+        note(46,470,816,43,"Cancel this raffle without drawing winners? Entries will remain available. This cannot be undone.")
+    elseif #pending>0 then
+        note(46,470,816,43,"Lock blocked • "..#pending.." pending, including "..pending[1]..". Wait for confirmation or check sync. Pausing rejects unconfirmed changes.")
+    elseif G.confirm=="lock" then
+        local warning=unspent>0 and (" "..G.countLabel(unspent,"unused ticket").." will stay out of the draw.") or ""
+        note(46,470,816,43,"Confirm to lock "..G.countLabel(total,"placed ticket").."."..warning.." Next, a Results tab appears where you draw winners.")
     else
-        note(46,470,816,43,"Check sync and let players verify their totals. Only confirmed tickets count. A missing receipt cannot prove someone is offline.")
+        note(46,470,816,43,"Ask players to check their totals. Only confirmed tickets count. Players you haven't heard from may simply be offline or not have the addon.")
     end
-    btn(46,524,156,r.paused and "Resume" or "Pause",function()
-        G.nextWindow(r)
-        r.paused=not r.paused or nil
-        if not r.paused and r.deadline and r.deadline<=GetServerTime() then r.deadline=nil end
-        G.audit(r,r.paused and "Entries paused" or "Entries resumed")
-        G.changed(r,"Bidding "..(r.paused and "paused." or "resumed."))
-    end)
+    btn(216,524,156,r.paused and "Resume" or "Pause",function() G.togglePause(r) end)
     if G.accepting(r) then
-    confirm("remind","Remind players",216,524,187,function()
-        if not G.accepting(r) then return G.notice("Resume bidding before reminding players.") end
-        r.reminder=(r.reminder or 0)+1
-        G.audit(r,"Reminder for players with unused tickets")
-        G.changed(r,r.id=="demo" and "Practice only. No reminder sent." or "Reminder included in the next sync.")
-    end)
-    else btn(216,524,187,"Reminders paused") end
-    confirm("cancelAll","Cancel raffle",418,524,177,function()
+        confirm("remind","Remind players",386,524,187,function()
+            if not G.accepting(r) then return G.notice("Resume entries before reminding players.") end
+            r.reminder=(r.reminder or 0)+1
+            G.audit(r,"Reminder for players with unused tickets")
+            G.changed(r,"Reminder included in the next sync.")
+        end,"active")
+    else btn(386,524,187,"Reminders paused") end
+    confirm("cancelAll","Cancel raffle",46,524,156,function()
         r.phase="cancelled"
         G.audit(r,"Cancelled by "..r.host.." with "..total.." tickets placed")
-        G.page,G.sub="Results",nil
-        G.changed(r,"Cancelled. The final ledger is retained.")
-    end)
-    confirm("lock","Lock entries",611,524,255,function()
+        G.page,G.sub=total==0 and "Organize" or "Results",nil
+        G.changed(r,"Cancelled. The final entries is retained.")
+    end,"quiet")
+    confirm("lock","Close entries",611,524,255,function()
         local waiting=G.pendingNames(r)
         if #waiting>0 then return G.notice("Cannot lock. Waiting for "..waiting[1]..".") end
-        if G.hasWork(r,G.form) then return G.notice("Finish saving in Organize first.") end
-        if r.id~="demo" and not G.guild() then return G.notice(G.guildUnavailable()) end
+        if G.hasWork(r,G.form) then return G.notice("Finish saving in Entries first.") end
+        if not G.guild() then return G.notice(G.guildUnavailable()) end
         local ok,err=G.advance(r)
         if not ok then return G.notice(err) end
-        G.page,G.index,G.sub,G.form,G.offsets="Bundles",1,nil,{},{}
+        G.page,G.index,G.sub,G.form,G.offsets="Organize",1,nil,{},{}
         G.audit(r,"Locked • "..total.." placed • "..unspent.." unused")
-        G.changed(r,"Entries locked. Draw individually or use Tools > Draw controls.")
+        G.changed(r,"Entries locked. Draw winners in Results, then choose Announce winners.")
     end)
+end
+
+-- Build copyable chat lines only. Never open chat or send messages.
+local function announce(r)
+    local results=r.phase=="done"
+    box()
+    label(46,204,630,34,results and "Announce winners" or "Announce raffle",21,gold)
+    local messages={}
+    if results then
+        local prefix="Winners of "..r.title.."! "
+        local msg=prefix
+        for i,b in ipairs(r.bundles) do
+            local name=G.winner(r,i)
+            if name then
+                local win=name.." won "..b.title.." (#"..b.roll..")"
+                if #msg+#win+2>240 and msg~=prefix then
+                    messages[#messages+1]=msg
+                    msg=prefix
+                end
+                msg=msg..(msg==prefix and "" or ", ")..win
+            end
+        end
+        if msg~=prefix then messages[#messages+1]=msg end
+    elseif G.accepting(r) then
+        local method=({Mail="Mail items to me.",Trade="Trade items to me.",Either="Mail or trade items to me."})[r.handIn]
+        messages[1]="Raffle open! "..r.title.." - "..G.countLabel(#r.bundles,"prize")..". "..r.rate.." "..r.unit.." per ticket. "..(method or "Ask me how to turn in items.").." Use /guilddraw to place tickets or ask me to enter for you."
+    else
+        messages[1]="Raffle update - "..r.title..". Entries are paused for review. Check your tickets in /guilddraw."
+    end
+    if #messages==0 then return note(46,260,816,62,"No winners to announce.") end
+    local offset=page("chatLines",#messages,1,743,252)
+    local msg=G.clean(messages[offset+1])
+    line(46,250,670,"Guild chat draft   •   Message "..(offset+1).." of "..#messages,gold)
+    label(46,290,817,84,msg,16,white,"LEFT",true)
+    G.aux.chatLine=msg
+    local ed=input(46,388,818,"chatLine",msg,255)
+    btn(46,438,196,"Select message",function() ed:SetText(msg); ed:SetFocus(); ed:HighlightText() end,"gold")
+    note(256,431,606,52,"Press Ctrl+C, open guild chat with /g and paste with Ctrl+V. Review the text before pressing Enter.")
+    note(46,490,577,65,"GuildDraw syncs the board with addon users. It never posts these messages in chat."..(#messages>1 and " Repeat for each page." or ""))
+    btn(639,506,225,results and "< Results" or "< Entries",function() tab(results and "Results" or "Organize") end,"active")
 end
 
 local function results(r)
     box()
-    label(46,202,432,33,"Winners & delivery",21,gold)
+    label(46,202,286,33,r.phase=="locked" and (G.host(r) and (#r.bundles==1 and "Draw a winner" or "Draw winners") or "Draw in progress") or r.phase=="cancelled" and "Raffle cancelled" or "Winners & delivery",21,gold)
+    if r.phase=="done" then
+        local count,done,mine=0,0,0
+        for i,b in ipairs(r.bundles) do
+            if b.roll then
+                count=count+1
+                if b.delivered then done=done+1 end
+                if G.winner(r,i)==G.actor(r) then mine=mine+1 end
+            end
+        end
+        local owe=count-done
+        line(340,205,164,G.host(r) and (owe>0 and (G.countLabel(owe,"prize").." to send") or "All prizes sent") or mine==0 and "No prizes won" or "You won "..mine..(mine==1 and " prize" or " prizes"),G.host(r) and owe>0 and gold or mint)
+    elseif G.host(r) and r.phase=="locked" and #r.bundles>1 then
+        btn(340,202,155,G.runningDraw==r and "Stop after roll" or "Draw all",function()
+            if G.runningDraw==r then G.runningDraw=nil else G.startAll(r) end
+            G.render()
+        end,"active")
+    end
     if G.host(r) and (r.phase=="locked" or r.phase=="done") then
         btn(506,202,218,"Draw controls",function() G.tool("Draw") end,"active")
     end
     local offset=page("winners",#r.bundles,6,752,207)
+    label(46,236,255,20,"PRIZE",12,lilac)
+    label(316,236,212,20,"WINNER",12,lilac)
+    label(537,236,146,20,"TICKET / TOTAL",12,lilac)
+    label(690,236,179,20,r.phase=="locked" and "DRAW / DELIVERY" or "DELIVERY",12,lilac)
     for j=1,6 do
         local i=offset+j
         local b=r.bundles[i]
         if b then
-            local y=250+(j-1)*44
+            local y=259+(j-1)*42
             local winner=G.winner(r,i)
             local _,n=G.entries(r,i)
-            btn(46,y,255,b.title,function() U.showBundle(i) end)
-            line(316,y,212,winner or (r.phase=="cancelled" and G.status(r) or n==0 and "No eligible tickets" or "Awaiting draw"),winner and gold or muted)
+            btn(46,y,255,b.title,function() U.showBundle(i) end,winner==G.actor(r) and not G.host(r) and "active" or nil)
+            local mine=winner==G.actor(r) and not G.host(r)
+            line(316,y,212,mine and "You won!" or winner or (r.phase=="cancelled" and G.status(r) or n==0 and "No eligible tickets" or "Awaiting draw"),mine and mint or winner and gold or muted)
+            if not winner and r.phase=="locked" and n>0 then
+                line(537,y,146,G.countLabel(n,"ticket"),lilac)
+                if G.host(r) then
+                    btn(690,y,178,"Draw winner",not r.pendingRoll and not G.runningDraw and function() G.index=i; G.draw(r,i) end or nil,"gold")
+                end
+            end
             if winner then
                 line(537,y,146,(b.manual and "Manual " or "#")..b.roll.."/"..n)
                 if b.received then
                     line(690,y,179,"Receipt confirmed",mint)
                 elseif G.host(r) then
                     btn(690,y,178,b.delivered and "Delivered • undo" or "Mark delivered",function()
-                        b.delivered=not b.delivered or nil
-                        b.deliveryRev=b.delivered and (r.rev+1) or nil
-                        G.audit(r,"#"..i.." • "..winner..(b.delivered and " received prize" or " delivery reopened"))
-                        G.changed(r,"Delivery status updated.")
+                        if not b.delivered then return G.markDelivered(r,i) end
+                        b.delivered,b.deliveryRev=nil,nil
+                        G.audit(r,"#"..i.." • "..winner.." delivery reopened")
+                        G.changed(r,"Reopened delivery for "..winner..".")
                     end,b.delivered and "active" or nil)
-                elseif b.delivered and G.me==winner then
-                    confirm("receipt"..i,"Confirm receipt",690,y,178,function() G.confirmDelivery(r,i) end)
-                else line(690,y,178,b.delivered and "Delivered" or "To deliver",mint) end
+                elseif b.delivered and mine then
+                    confirm("receipt"..i,"Confirm receipt",690,y,178,function()
+                        G.confirmDelivery(r,i)
+                    end)
+                else line(690,y,178,b.delivered and "Delivered" or "Awaiting delivery",b.delivered and mint or muted) end
             end
         end
     end
-    note(46,517,818,48,"Click a prize to check ticket ranges. Trade or mail items yourself. Winners can confirm receipt after the host marks delivery.")
+    if G.confirm and G.confirm:match("^receipt%d+$") then
+        note(46,517,818,48,"Confirm only after receiving the entire prize. The host will see your receipt and cannot undo the delivery.")
+    elseif r.phase=="cancelled" then note(46,517,818,48,"This raffle was cancelled. The recorded entries are still available.")
+    elseif r.pendingRoll then note(46,517,818,48,"Waiting for prize #"..r.pendingRoll.."."..(G.host(r) and " Use Draw controls to recover a missing roll." or " The host will record the roll."))
+    elseif r.phase=="locked" and not G.host(r) then
+        note(46,517,818,48,"The host draws each prize. Select a prize to check your eligible tickets.")
+    elseif r.phase=="locked" and #r.bundles==1 then
+        note(46,517,818,48,"Select the prize to review tickets before drawing the winner.")
+    elseif r.phase=="locked" then note(46,517,818,48,r.unique and "One win each. Previous winners are skipped in later draws." or "Each prize is drawn separately. Repeat wins are allowed.")
+    elseif r.phase=="done" and G.host(r) then
+        btn(650,524,219,"Announce winners",function() G.offsets.chatLines=1; G.tool("Announce") end,"gold")
+        note(46,516,590,54,G.owedFor(r)>0 and "Open any mailbox: GuildDraw lists what you still owe, fills in each mail and marks prizes delivered once sent."
+            or "Every prize is marked delivered. Winners can confirm receipt while you're online.")
+    elseif not G.host(r) then
+        note(46,517,818,48,"Select a prize to check the winning ticket. Confirm receipt only after you receive your prize.")
+    else note(46,517,818,48,"Select a prize to check the winning ticket. Deliver items manually, then mark them delivered.") end
 end
+
+G.results=results
 
 local function draw(r)
     head("Draw controls")
-    note(46,245,820,49,"Draw all rolls each eligible prize in order. Stop after the current roll at any time. A redraw records the original result in History.")
+    note(46,245,820,49,"Draw all selects a winner for each eligible prize in order. You can stop after any roll. History keeps the original result after a redraw.")
     if r.phase=="locked" then
         btn(46,307,197,G.runningDraw==r and "Stop after roll" or "Draw all",function()
             if G.runningDraw==r then G.runningDraw=nil; G.notice("Queue stopped.")
@@ -402,9 +798,20 @@ local function draw(r)
     local b=r.bundles[i]
     if not b then return end
     line(46,358,462,"#"..i.."   "..b.title.."   •   "..(G.winner(r,i) or "No winner"),gold)
-    btn(523,357,154,"Next prize",function() G.index=i%#r.bundles+1; G.confirm=nil; G.render() end)
-    if b.roll then confirm("redraw"..i,"Reset result",691,357,178,function() G.redraw(r,i) end)
-    else btn(691,357,178,"Draw winner",function() G.draw(r,i) end) end
+    local function browse(delta)
+        G.index=(i-1+delta)%#r.bundles+1
+        G.confirm=nil
+        G.notice("")
+        G.render()
+    end
+    if #r.bundles>1 then
+        btn(523,357,154,"Previous prize",function() browse(-1) end)
+        btn(691,357,178,"Next prize",function() browse(1) end)
+    end
+    if b.delivered then btn(670,307,199,"Already delivered")
+    elseif b.roll then confirm("redraw"..i,"Reset result",670,307,199,function() G.redraw(r,i) end,"red")
+    elseif select(2,G.entries(r,i))==0 then btn(670,307,199,"No eligible tickets")
+    else btn(670,307,199,"Draw winner",function() G.draw(r,i) end,"gold") end
     local req=G.late
     if req and req.board==r and not G.rolling then
         note(46,413,765,53,"Missed roll for prize #"..req.index..". Check your system chat. Enter the witnessed roll (1–"..req.total.."). This result will be labeled Manual.")
@@ -421,11 +828,29 @@ local function draw(r)
     end
 end
 
+-- Keep compact records on the wire. Split multi-prize edits for display so
+-- the names fit, including for entries saved by earlier versions.
+local function historyLines(r)
+    local lines={}
+    for _,record in ipairs(r.history or {}) do
+        local prefix,changes=record:match("^(.- • )(#%d+ %d+>%d+.*)$")
+        if prefix then
+            for index,old,new in changes:gmatch("#(%d+) (%d+)>(%d+)") do
+                local prize=r.bundles[tonumber(index)]
+                local title=prize and prize.title or "Prize "..index
+                lines[#lines+1]=prefix..title.." • "..old.." → "..G.countLabel(tonumber(new),"ticket")
+            end
+        else
+            lines[#lines+1]=record
+        end
+    end
+    return lines
+end
 local function history(r)
     head("History")
-    local list=r.history or {}
+    local list=historyLines(r)
     local offset=page("log",#list,5,751,246)
-    line(46,244,660,G.host(r) and "Newest first • up to 400 records" or "Newest first • latest 16 shared records",muted)
+    if #list>0 then line(46,244,660,G.host(r) and "Newest first • up to 400 records" or "Newest first • recent changes shared by the host",muted) end
     for j=1,5 do
         local s=list[#list-offset-j+1]
         if s then
@@ -436,18 +861,29 @@ local function history(r)
         end
     end
     if G.host(r) and r.undo and r.undo.rev==r.rev and G.editable(r) then
-        confirm("undo","Undo credit",46,524,197,function() G.undoCredit(r) end)
-    elseif #list==0 then line(46,312,700,"No changes recorded yet.",muted) end
+        confirm("undo","Undo last credit",46,524,197,function() G.undoCredit(r) end)
+        line(256,530,610,"Reverses: "..(r.undo.summary or "the last credit change"),muted)
+    elseif #list==0 then line(46,312,700,"No changes recorded yet.",muted)
+    elseif G.host(r) and G.editable(r) then
+        line(46,530,820,"Undo works for the most recent credit only, until anything else changes. Use Correct totals for older mistakes.",muted)
+    end
 end
 local function rules(r)
     head("Rules & rates")
-    for i=0,#(r.rules or {}) do
+    line(46,250,403,"Ticket rates",lilac)
+    local count=#(r.rules or {})
+    for i=0,count do
         local m=rule(r,i)
-        line(46,258+i*43,403,m.rate.." "..m.unit.." per ticket",i==0 and gold or white)
+        line(46,284+i*40,403,m.rate.." "..m.unit.." = 1 ticket",i==0 and gold or white)
     end
-    note(472,256,386,100,"Leftover units carry over within each material. Extra tickets are added separately. An asterisk marks bids the host placed on someone’s behalf.")
-    note(472,366,386,87,r.unique and "One win per player. Earlier winners drop out of later draws. Remaining tickets are renumbered." or "Repeat winners allowed. Each prize has its own independent draw.")
-    note(472,456,386,92,"Each eligible ticket gets one number. Check the winning number in Results against the ranges under Bundles.")
+    line(46,300+(count+1)*40,403,"How to hand in",lilac)
+    note(46,330+(count+1)*40,403,50,G.handInText(r)..".")
+    label(472,250,386,24,"Earning tickets",15,gold)
+    note(472,276,386,60,"Leftover items count toward your next ticket. Bonus tickets from the host are added on top.")
+    label(472,344,386,24,"Winning",15,gold)
+    note(472,370,386,60,r.unique and "One win per player. Earlier winners are skipped in later draws." or "Repeat wins allowed. Each prize has its own draw.")
+    label(472,438,386,24,"The draw",15,gold)
+    note(472,464,386,80,"Each ticket on a prize gets a number. When entries close, a Results tab appears with each winning number, which you can match to the ranges under Prizes.")
 end
 
 -- Split long reports at record boundaries so they remain selectable in game.
@@ -457,7 +893,7 @@ local function report(r)
     local a=G.aux
     local raw=G.export(r)
     if a.section=="history" then
-        raw=r.title.." • History • "..r.host.." • rev "..r.rev.."\n"..table.concat(r.history or {},"\n")
+        raw=r.title.." • History • "..r.host.."\n"..table.concat(historyLines(r),"\n")
     elseif a.section=="prizes" then
         local lines={r.title.." • "..r.host.." • "..G.status(r)}
         for i,b in ipairs(r.bundles) do
@@ -483,31 +919,12 @@ local function report(r)
         G.offsets.report=1
         G.render()
     end
-    btn(252,393,152,"Ledger & results",function() section(nil) end,not a.section and "active" or nil)
+    btn(252,393,152,"Entries & results",function() section(nil) end,not a.section and "active" or nil)
     btn(420,393,152,"Prize list",function() section("prizes") end,a.section=="prizes" and "active" or nil)
     btn(587,393,144,"History",function() section("history") end,a.section=="history" and "active" or nil)
-    note(46,451,795,77,"Copy one page at a time. Ledger and history include player names. Prize list is for sharing the rewards alone. History covers the events retained on this character.")
+    note(46,451,795,77,"Copy one page at a time. Entries and history include player names. Prize list is for sharing the rewards alone. History covers the events retained on this character.")
 end
 
-
-local function donors(r)
-    head("Donor tools")
-    local name=G.person
-    btn(46,259,215,"Choose in Ledger",function() tab("Ledger") end)
-    if not name or not r.people[name] then return note(46,324,730,65,"Search in Ledger and click the donor you want to correct. Come back here to merge or remove the selected donor.") end
-    line(280,261,580,"Selected donor • "..name,gold)
-    note(46,310,793,61,"To correct a name use Edit credit in Ledger. To combine two records, enter the existing donor who should receive all units, extra tickets and bids.")
-    input(46,394,366,"target","",90)
-    local function change(target)
-        local ok,err=G.combine(r,name,target)
-        if not ok then return G.notice(err) end
-        G.person=G.ledgerName(target)
-        G.changed(r,"Donor updated. See History to undo.")
-    end
-    confirm("merge","Merge into donor",428,394,235,function() change(G.aux.target) end)
-    confirm("removeCredit","Remove donor",46,488,206,function() change() end)
-    note(270,479,542,55,"Withdraw their tickets first. Removal deletes all credits for this player in this raffle.")
-end
 
 local function sameStack(a,b)
     return a.key==b.key and a.rule==b.rule and a.slot==b.slot and a.inbox==b.inbox
@@ -547,8 +964,8 @@ local function mail(r)
     head("Mail preview")
     local a=G.aux
     btn(703,247,161,"Settings",function() G.go(nil,"Settings") end)
-    if not G.prefs.mail or r.id=="demo" then
-        return note(46,253,635,78,r.id=="demo" and "Private practice never accesses mail." or "Mail preview is off. Turn it on in character settings to scan manually. Nothing is collected or credited automatically.")
+    if not G.prefs.mail then
+        return note(46,253,635,78,"Mail preview is off. Turn it on in character settings to scan manually. Nothing is collected or credited automatically.")
     end
     if a.stack then
         local row=a.stack
@@ -556,7 +973,7 @@ local function mail(r)
         line(46,297,783,row.sender.."   •   "..row.count.." "..row.unit.."   •   mail "..row.inbox..", slot "..row.slot)
         line(46,341,780,row.prior.." matching mail credits in this raffle   /   "..row.similar.." matching attachments visible",mint)
         note(46,382,768,82,"WoW does not identify which identical stack was credited. Check your records, including any manual credits. Add only if this is a separate, uncounted delivery.")
-        btn(46,493,175,"Go back",function() a.stack=nil; G.confirm=nil; G.render() end)
+        btn(46,493,175,"< Mail",function() a.stack=nil; G.confirm=nil; G.render() end)
         btn(237,493,178,"View history",function() G.tool("History") end)
         confirm("separate"..row.key,"Add separate delivery",435,493,273,function() creditAttachment(r,row) end)
         return
@@ -594,10 +1011,9 @@ end
 
 local function team(r)
     head("Host & assistant")
-    if r.id=="demo" then return note(46,250,758,74,"Practice is private. Use Ledger > Play as to rehearse both sides.") end
     if r.offer then return G.transferPanel(r) end
     line(46,252,784,"Assistant • "..(r.assistant or "None"),gold)
-    note(46,294,783,67,"Choose a trusted guildmate by full character name. They can add donations at the primary rate and extra tickets while both of you are online.")
+    note(46,294,783,67,"Choose a trusted guildmate by full character name. They can add entries at the primary rate and extra tickets while both of you are online.")
     input(46,376,313,"assistant",r.assistant,90)
     confirm("assistant","Assign assistant",377,376,204,function()
         local n=G.identity(G.aux.assistant)
@@ -612,7 +1028,7 @@ local function team(r)
             r.assistant=nil
             G.changed(r,"Assistant removed.")
         end)
-        note(46,432,778,59,"Offering pauses this board. You can withdraw until your assistant accepts. Acceptance closes this board and moves the ledger to their draft.")
+        note(46,432,778,59,"Offering pauses this board. You can withdraw until your assistant accepts. Acceptance closes this board and moves the entries to their draft.")
         confirm("transfer","Transfer to "..r.assistant,46,511,485,function()
             if not G.guild() or G.hasWork(r,G.form) then return G.notice("Connect and save your changes first.") end
             if #G.pendingNames(r)>0 then return G.notice("Resolve pending entries first.") end
@@ -626,36 +1042,71 @@ local function team(r)
 end
 
 local function assist(r)
-    head("Credit a donor")
+    head("Record an entry")
     line(46,256,785,"Host "..r.host.." • "..r.rate.." "..r.unit.." per ticket",gold)
-    line(46,319,303,"Donor")
-    line(380,319,191,"Units to add")
+    line(46,319,303,"Player")
+    line(380,319,191,"Quantity received")
     line(594,319,217,"Extra tickets")
     input(46,350,313,"donor","",90)
     input(380,350,191,"units","0",8,true)
     input(594,350,217,"extra","0",6,true)
-    note(46,397,754,67,"The host must be online. Verify the credit in History before submitting another donation. A change to the board can invalidate the request.")
-    confirm("assist","Add donation",46,494,254,function()
+    note(46,397,754,67,"The host must be online. Verify the credit in History before submitting another entry. A change to the board can invalidate the request.")
+    confirm("assist","Add entry",46,494,254,function()
         G.assist(r,G.aux.donor,G.aux.units,G.aux.extra)
     end)
 end
 
-local function prizes(r)
-    head("Manage prizes")
-    if r.phase~="draft" or r.inherited then return note(46,254,718,75,"Prizes are fixed after opening. Copy this raffle to build your next prize list.") end
+local function searchItems(y)
     local a=G.aux
+    input(46,y,402,"query","",65)
+    btn(469,y,189,"Find item",function()
+        local query=G.clean(a.query):lower()
+        local ids,seen,counts,bound={},{},{},0
+        local id=G.number(query,9999999)
+        local C=C_Container
+        if id and id>0 then ids[1]=id
+        elseif C and C.GetContainerNumSlots and (C.GetContainerItemInfo or C.GetContainerItemID) then
+            for bag=0,(NUM_BAG_SLOTS or 4) do
+                for slot=1,C.GetContainerNumSlots(bag) do
+                    -- Soulbound items can't be mailed or traded, so they can't be prizes.
+                    local info=C.GetContainerItemInfo and C.GetContainerItemInfo(bag,slot)
+                    local v=info and info.itemID or (not info and C.GetContainerItemID and C.GetContainerItemID(bag,slot))
+                    if v and info and info.isBound then
+                        if not seen[v] then seen[v]="bound"; bound=bound+1 end
+                    elseif v then
+                        counts[v]=(counts[v] or 0)+(info and info.stackCount or 0)
+                        if not seen[v] or seen[v]=="bound" then
+                            if seen[v]=="bound" then bound=bound-1 end
+                            seen[v]=true
+                            if U.itemInfo(v):lower():find(query,1,true) then ids[#ids+1]=v end
+                        end
+                    end
+                end
+            end
+        end
+        a.matches,a.counts,a.bound=ids,counts,bound
+        G.offsets.matches=1
+        mode("BagSearch")
+    end,"active")
+end
+
+local function prizes(r)
+    box()
+    label(46,204,600,34,"Reorder or duplicate prizes",20,gold)
+    btn(700,204,171,"< Prizes",function() tab("PrizeSetup") end)
+    if r.phase~="draft" or r.inherited then return note(46,254,718,75,"Prizes are fixed after opening. Copy this raffle to build your next prize list.") end
     local function ready()
-        if G.form.editing or U.prizeChanged(r) then G.notice("Save or cancel the bundle in Organize first."); return false end
+        if G.form.editing or U.prizeChanged(r) then G.notice("Save or cancel the prize in Prizes first."); return false end
         return true
     end
     local function swap(i,k)
         if not ready() then return end
         r.bundles[i],r.bundles[k]=r.bundles[k],r.bundles[i]
         G.index,G.offsets.bundles=k,math.ceil(k/6)
-        G.changed(r,"Bundle order saved.")
+        G.changed(r,"Prize order saved.")
     end
     local offset=page("prizes",#r.bundles,5,752,247)
-    line(46,244,674,"Reorder or duplicate saved bundles. Edit their names under Bundles.",muted)
+    line(46,244,674,"Move a prize up or down, or make a copy for a separate draw.",muted)
     for j=1,5 do
         local i=offset+j
         local b=r.bundles[i]
@@ -667,45 +1118,55 @@ local function prizes(r)
             btn(658,y,203,"Duplicate",function()
                 if not ready() then return end
                 local n=#r.bundles+1
-                local title=b.title.." ("..n..")"
-                if #title>45 then title="Copy of prize "..i.." ("..n..")" end
+                -- Name copies "(copy)", "(copy 2)" and so on, never by list position.
+                local used={}
+                for _,other in ipairs(r.bundles) do used[other.title:lower()]=true end
+                local base=b.title:gsub(" %(copy%s*%d*%)$","")
+                local k,title=1,nil
+                repeat
+                    title=base..(k==1 and " (copy)" or " (copy "..k..")")
+                    if #title>45 then title="Prize "..i..(k==1 and " (copy)" or " (copy "..k..")") end
+                    k=k+1
+                until not used[title:lower()]
                 local ok,err=G.bundle(r,n,title,b.category,b.contents,G.copy(b.items))
                 if not ok then return G.notice(err) end
+                r.bundles[n].single=b.single
                 G.index,G.offsets.bundles=n,math.ceil(n/6)
-                G.changed(r,"Copy saved. Open Bundles > Edit to rename.")
+                G.changed(r,"Copy saved. Choose Edit in Prizes to rename it.")
             end)
         end
     end
-    line(46,482,797,"Find items by name in your bags, or look up a known item ID.",muted)
-    input(46,516,402,"query","",65)
-    btn(469,516,189,"Find item",function()
-        local ids,seen={},{}
-        local query=G.clean(a.query):lower()
-        local id=G.number(query,9999999)
-        if id and id>0 then ids[1]=id
-        elseif C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemID then
-            for bag=0,(NUM_BAG_SLOTS or 4) do
-                for slot=1,C_Container.GetContainerNumSlots(bag) do
-                    local v=C_Container.GetContainerItemID(bag,slot)
-                    if v and not seen[v] and U.itemInfo(v):lower():find(query,1,true) then ids[#ids+1]=v; seen[v]=true end
-                end
-            end
-        end
-        if #ids==0 then return G.notice("No cached match. Try an item ID or drag the item into Add items.") end
-        a.matches=ids; G.offsets.matches=1; mode("Items")
-    end,"active")
+    note(46,484,805,62,"Each copy gets its own draw. Return to Prizes to change an item or edit a bundle.")
 end
 local function items(r)
-    head("Add to current bundle")
-    btn(46,242,171,"Search again",function() mode("Prizes") end)
-    line(231,246,456,"Choose an item, then set the total in Organize.",muted)
-    local offset=page("matches",#G.aux.matches,6,750,246)
-    for j=1,6 do
-        local id=G.aux.matches[offset+j]
+    box()
+    label(46,204,630,34,"Search bags",21,gold)
+    btn(688,205,181,"< Editor",function()
+        tab("PrizeSetup")
+    end)
+    line(46,244,795,"Type part of an item name or an item ID. Leave it blank to list your bag items.",muted)
+    searchItems(278)
+    local matches=G.aux.matches
+    if not matches then
+        return note(46,335,784,54,"Choose an item for your prize. Items stay in your bags.")
+    end
+    if #matches==0 then
+        return note(46,335,784,54,"No matching items. Try a shorter name, enter an item ID or drag the item into the bundle editor.")
+    end
+    local hidden=G.aux.bound or 0
+    line(46,324,672,"Choose an item, then check the quantity in Prizes."..(hidden>0 and ("  "..hidden.." soulbound hidden.") or ""),lilac)
+    local offset=page("matches",#matches,5,750,325)
+    for j=1,5 do
+        local id=matches[offset+j]
         if id then
-            btn(46,287+(j-1)*45,810,U.itemInfo(id).."  •  #"..id,function()
+            local have=G.aux.counts and G.aux.counts[id] or 0
+            btn(46,358+(j-1)*42,822,U.itemInfo(id)..(have>0 and ("  •  "..have.." in bags") or "").."  •  #"..id,function()
+                if not G.form.single and (G.form.itemID or "")~="" then
+                    tab("PrizeSetup")
+                    return G.notice("Add or clear the current item ID before choosing another item.")
+                end
                 G.form.picking,G.form.itemID=true,tostring(id)
-                tab("Organize")
+                tab("PrizeSetup")
                 U.addItem(id)
             end)
         end
@@ -720,12 +1181,12 @@ function G.transferPanel(r)
     box()
     label(46,229,792,40,r.offer and "Hosting offered to "..r.offer or r.expired and "Offer withdrawn" or "Waiting for the original host",21,gold)
     if r.offer then
-        note(46,294,772,85,"The ledger is frozen. Your assistant can accept in Tools. After acceptance, this board closes and they open the new one. Withdraw to keep hosting. Bidding stays paused until you resume.")
+        note(46,294,772,85,"Entries are frozen. Your assistant can accept in More. After acceptance, this board closes and they open the new one. Withdraw to keep hosting. Ticket placement stays paused until you resume.")
         btn(46,410,215,"Resend offer",function() G.publish(r); G.notice("Offer queued.") end)
         confirm("withdraw","Withdraw offer",280,410,210,function()
             G.audit(r,"Offer withdrawn for "..r.offer)
             r.offer=nil
-            G.changed(r,"Offer withdrawn. Review entries to resume bidding.")
+            G.changed(r,"Offer withdrawn. Review entries to resume entries.")
             G.tool("Review")
         end)
     else
@@ -737,7 +1198,7 @@ end
 
 local function transfer(r)
     head("Accept hosting")
-    note(46,260,746,90,"Take over the raffle as a new draft with the same prize list, rates, players and bids. Open your board for everyone to join.")
+    note(46,260,746,90,"Take over the raffle as a new draft with the same prize list, rates, players and placements. Open your board for everyone to join.")
     local current=G.inheritedDraft(G.key(r))
     if current then
         btn(46,374,254,"Open my board",function() G.go(G.key(current),"Organize") end,"gold")
@@ -747,7 +1208,9 @@ local function transfer(r)
 end
 
 local function breakdown(r)
-    head("Donation breakdown")
+    box()
+    label(46,204,630,34,"Entry breakdown",21,gold)
+    btn(705,205,164,G.toolOrigin=="Tickets" and "< My tickets" or "< Entries",function() tab(G.toolOrigin=="Tickets" and "Tickets" or "Ledger") end)
     local p=r.people[G.person]
     if not p then return tab("Ledger") end
     local left,total,spent=G.balance(r,G.person)
@@ -758,20 +1221,19 @@ local function breakdown(r)
         local y=278+i*38
         line(46,y,382,qty.." "..m.unit)
         line(449,y,240,math.floor(qty/m.rate).." tickets",mint)
-        line(699,y,169,qty%m.rate.." carried",muted)
+        line(699,y,169,qty%m.rate.." left over",muted)
     end
     line(46,512,371,p.extra.." extra tickets",lilac)
-    btn(678,513,184,"Back to ledger",function() tab("Ledger") end)
 end
 local public={Breakdown=breakdown,Rules=rules,History=history,Export=report}
-local admin={Setup=setup,Donors=donors,Mail=mail,Review=review,Team=team,Draw=draw,Copy=copy,Prizes=prizes,Items=items}
+local admin={Announce=announce,Setup=setup,Mail=mail,Review=review,Team=team,Draw=draw,Copy=copy,Prizes=prizes,BagSearch=items}
 function G.desk(r)
     if G.page=="Tickets" then return tickets(r) end
     if G.page=="Results" then return results(r) end
     local s=G.sub
     if s=="Help" then
-        head("Guide & settings")
-        btn(46,271,243,"Guide",function() G.go(nil,"Guide") end)
+        head("Help & settings")
+        btn(46,271,243,"Help",function() G.go(nil,"Guide") end)
         btn(309,271,243,"Settings",function() G.go(nil,"Settings") end)
         return
     end
@@ -780,9 +1242,10 @@ function G.desk(r)
     if public[s] then return public[s](r) end
     if G.host(r) and (r.awaiting or r.offer) and s then return G.transferPanel(r) end
     if G.host(r) and admin[s] then
+        if (s=="BagSearch" or s=="Prizes") and (r.phase~="draft" or r.inherited) then return tools(r) end
         if (s=="Review" or s=="Team") and r.phase~="open" then return tools(r) end
         if s=="Draw" and G.editable(r) then return tools(r) end
-        if (s=="Mail" or s=="Donors") and not G.editable(r) then return tools(r) end
+        if s=="Mail" and not G.editable(r) then return tools(r) end
         return admin[s](r)
     end
     return tools(r)

@@ -15,6 +15,7 @@ local function place(f,x,y,w,h)
     f:SetSize(w,h)
 end
 local function font(f, size, color, align)
+    if G.compact then size=math.max(size,14) end
     f:SetFont(STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", size)
     f:SetTextColor(rgb(color))
     f:SetJustifyH(align or "LEFT")
@@ -68,6 +69,20 @@ local function prizeIcon(x,y,size,b)
     rect(x-1,y-1,size+2,size+2,categoryColor[b.category],"BORDER")
     icon(x,y,size,texture or "Interface\\Icons\\" .. categoryIcon[b.category])
 end
+local function styleButton(b,style,enabled)
+    local bg, fg = surface, white
+    if style == "gold" then bg,fg = gold,ink
+    elseif style == "active" then bg,fg = "393359","e4dcff"
+    elseif style == "quiet" then bg,fg = ink,muted
+    elseif style == "red" then bg,fg = "612e44","ffccdb"
+    elseif style == "hit" then bg = nil end
+    if not enabled then bg,fg = "24263a","888da9" end
+    b.bg:SetShown(bg ~= nil)
+    if bg then b.bg:SetColorTexture(rgb(bg)) end
+    font(b.caption,13,fg,"CENTER")
+    b:SetEnabled(enabled)
+end
+
 local function button(x,y,w,h,text,action,style)
     local b = take("btn",function()
         local f = CreateFrame("Button",nil,content)
@@ -79,18 +94,8 @@ local function button(x,y,w,h,text,action,style)
         return f
     end)
     place(b,x,y,w,h)
-    local bg, fg = surface, white
-    if style == "gold" then bg,fg = gold,ink
-    elseif style == "active" then bg,fg = "393359","e4dcff"
-    elseif style == "quiet" then bg,fg = ink,muted
-    elseif style == "red" then bg,fg = "612e44","ffccdb"
-    elseif style == "hit" then bg = nil end
-    if not action then bg,fg = "24263a","888da9" end
-    b.bg:SetShown(bg ~= nil)
-    if bg then b.bg:SetColorTexture(rgb(bg)) end
-    font(b.caption,13,fg,"CENTER")
+    styleButton(b,style,action ~= nil)
     b.caption:SetText(text)
-    b:SetEnabled(action ~= nil)
     b:SetScript("OnClick",action)
     b:SetScript("OnEnter",nil)
     b:SetScript("OnLeave",nil)
@@ -107,15 +112,27 @@ local function field(x,y,w,key,default,limit,numeric,tableRef)
         f:SetFontObject("ChatFontNormal")
         if numeric then f:SetNumeric(true) end
         f:SetTextInsets(9,9,0,0)
-        f:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
-        f:SetScript("OnEnterPressed",function(self) self:ClearFocus() end)
+        f:SetScript("OnEscapePressed",function(self)
+            if self.dismissNames then return self.dismissNames() end
+            self:ClearFocus()
+        end)
+        f:SetScript("OnEnterPressed",function(self)
+            if self.chooseName then return self.chooseName() end
+            self:ClearFocus()
+        end)
         f:SetScript("OnEditFocusGained",function(self) self:HighlightText() end)
+        -- A click sets the caret after focus is gained. Select again on release.
+        f:SetScript("OnMouseUp",function(self,button)
+            if button=="LeftButton" and self.data==G.amounts then self:HighlightText() end
+        end)
         f:SetScript("OnEditFocusLost",function(self) self:HighlightText(0,0) end)
         f:SetScript("OnTextChanged",function(self,user)
             if user then
                 self.data[self.key] = self:GetText()
-                if G.confirm then G.confirm=nil; G.render() end
+                local refresh=G.confirm
+                G.confirm=nil
                 if self.afterEdit then self.afterEdit() end
+                if refresh then G.render() end
             end
         end)
         return f
@@ -130,6 +147,7 @@ local function field(x,y,w,key,default,limit,numeric,tableRef)
         edit:SetScript("OnMouseDown",nil)
     end
     edit.data, edit.key, edit.afterEdit = data, key, nil
+    edit.dismissNames,edit.chooseName=nil,nil
     edit:SetMaxLetters(limit or 50)
     local value = data[key] or tostring(default or "")
     if not tableRef then data[key] = value end
@@ -153,7 +171,11 @@ local function page(key, count, size, x, y)
     local pages = math.max(1,math.ceil(count/size))
     local current = math.min(pages,G.offsets[key] or 1)
     if pages > 1 then
-        local function step(n) return function() G.offsets[key] = current+n; G.render() end end
+        local function step(n) return function()
+            if G.confirm and G.confirm:match("^receipt%d+$") then G.confirm=nil; G.notice("") end
+            G.offsets[key] = current+n
+            G.render()
+        end end
         button(x,y,26,24,"<",current>1 and step(-1) or nil)
         label(x+28,y,58,24,current .. " / " .. pages,12,muted,"CENTER")
         button(x+88,y,26,24,">",current<pages and step(1) or nil)
@@ -161,6 +183,7 @@ local function page(key, count, size, x, y)
     return (current-1)*size
 end
 local function tab(name)
+    if name~="Bundles" then G.returnPage,G.compactList=nil,nil end
     G.sub=nil
     G.page, G.confirm = name, nil
     G.inspect = nil
@@ -169,80 +192,180 @@ local function tab(name)
     G.render()
 end
 local function showBundle(index)
+    if G.page=="Ledger" or G.page=="Tickets" or G.page=="Results" then G.returnPage=G.page
+    elseif G.page=="Organize" and G.board().phase~="open" then G.returnPage="Results" end
+    G.compactList=nil
     G.index = index
     G.offsets.entries = 1
-    G.offsets.bundles = math.ceil(index/6)
+    G.offsets.bundles = math.ceil(index/(G.expanded and 8 or 6))
     tab("Bundles")
 end
-local function confirm(key,caption,x,y,w,fn)
+local function confirm(key,caption,x,y,w,fn,style)
     local pending = G.confirm == key
     button(x,y,w,34,pending and "Confirm" or caption,function()
         if G.confirm == key then G.confirm = nil; fn(); G.render()
         else
             G.confirm = key
-            G.notice("Click Confirm to " .. caption:lower() .. ". Review this change first.")
+            local r=G.board()
+            if key:sub(1,6)=="forget" then G.notice("Remove only this saved copy? The host keeps the original.")
+            elseif r and key:match("^receipt%d+$") then
+                local prize=r.bundles[tonumber(key:sub(8))]
+                G.notice("Have you received everything in "..prize.title.."?")
+            elseif key=="timer" then
+                G.notice("Check the opening time and timer, then confirm.")
+            elseif r and key=="draft" then
+                local rates={r.rate.." "..r.unit}
+                for _,m in ipairs(r.rules or {}) do rates[#rates+1]=m.rate.." "..m.unit end
+                G.notice("Open to the guild now? Per ticket • "..table.concat(rates," / "))
+            elseif r and key=="undo" and r.undo then
+                G.notice("Undo the last credit? "..r.undo.summary)
+            else G.notice("Click Confirm to " .. caption:lower() .. ". Review this change first.") end
             G.render()
         end
-    end,pending and "red" or "gold")
+    end,pending and "red" or style or "gold")
 end
 
 local function lobby()
-    label(26,84,335,38,"Guild raffles",27)
-    label(26,131,610,21,G.guild() and G.guildName or G.guildUnavailable(),14,muted)
-    label(650,131,243,21,"GuildDraw "..G.version.."  •  Match host version",12,lilac,"RIGHT")
-    button(385,90,113,36,"Guide",function() G.go(nil,"Guide") end,"active")
-    button(508,90,125,36,"Settings",function() G.go(nil,"Settings") end)
-    button(646,90,94,36,"Refresh",G.discover)
-    button(750,90,144,36,"New raffle",function() G.go(nil,"Create") end,"gold")
-    rect(26,166,868,87,"292541")
-    icon(44,181,54,"Interface\\Icons\\INV_Misc_Gift_02")
-    label(118,177,452,26,"Try a practice draw",18,white)
-    label(118,207,456,26,"Try bidding or host a private practice event.",13,"c5bfdb")
-    button(588,191,145,35,"Practice setup",G.practice)
-    button(744,191,130,35,"Open demo",G.demoStart,"active")
+    label(26,78,340,38,"Guild raffles",26)
+    label(26,118,526,25,G.guild() and ("Guild  "..G.guildName) or G.guildUnavailable(),14,muted)
+    label(573,118,321,25,"GuildDraw "..G.version,12,lilac,"RIGHT")
+    button(406,80,102,34,"Help",function() G.go(nil,"Guide") end)
+    button(516,80,106,34,"Settings",function() G.go(nil,"Settings") end)
+    button(630,80,100,34,"Refresh",G.discover,"active")
+    button(742,80,152,34,"New raffle",function() G.go(nil,"Create") end,"gold")
     local list={}
     local filter=G.clean(G.search.raffles):lower()
     for _,key in ipairs(G.db.order) do
         local b=G.db.boards[key]
         local match=(b.title.." "..b.host.." "..G.status(b)):lower():find(filter,1,true)
-        if match and (not G.activeOnly or b.phase=="open" or b.phase=="locked") then list[#list+1]=key end
+        local past=b.phase=="done" or b.phase=="cancelled"
+        if match and ((G.pastOnly and past) or (not G.pastOnly and not (G.db.hidden and G.db.hidden[key]) and (not G.activeOnly or G.accepting(b)))) then list[#list+1]=key end
     end
-    label(26,267,46,28,"Find",13,lilac)
-    local search=field(75,265,175,"raffles","",64,false,G.search)
+    local rank={}
+    for i,key in ipairs(G.db.order) do rank[key]=i end
+    local function priority(key)
+        local b=G.db.boards[key]
+        return G.accepting(b) and 0 or b.phase=="draft" and 1 or (b.phase=="done" or b.phase=="cancelled") and 3 or 2
+    end
+    table.sort(list,function(a,b)
+        local x,y=priority(a),priority(b)
+        return x<y or (x==y and rank[a]<rank[b])
+    end)
+    rect(26,156,868,425,panel)
+    label(42,169,45,30,"Find",13,lilac)
+    local search=field(88,168,201,"raffles","",64,false,G.search)
     search.afterEdit=function() G.offsets.boards=1; G.render() end
-    button(258,268,144,26,G.activeOnly and "Show all" or "Active only",function()
-        G.activeOnly=not G.activeOnly; G.offsets.boards=1; G.render()
-    end)
-    button(418,268,169,26,"Fetch past raffle",function()
-        G.past=(G.past or 0)%30+1; G.activeOnly=nil; G.search.raffles=""; G.offsets.boards=1; G.fetchArchive(G.past); G.render()
-    end)
-    if G.past then button(598,268,155,26,"Restart history",function() G.past=nil;G.render() end) end
-    local offset = page("boards",#list,5,780,268)
-    if #list == 0 then
-        label(80,346,760,30,filter~="" and "No matching raffle. Clear Find to see all boards." or "Waiting for a host to open entries",19,white,"CENTER")
-        label(80,384,760,46,"Hosting? Create a raffle, add bundles and record donations.\nJoining? Open this list when your host is online, then choose their board.",14,muted,"CENTER",true)
+    -- Three fixed filters. The selected one is highlighted; labels never swap.
+    local view=G.pastOnly and "past" or G.activeOnly and "open" or "all"
+    local function filterButton(x,w,caption,key)
+        button(x,168,w,32,caption,function()
+            G.pastOnly,G.activeOnly=key=="past" or nil,key=="open" or nil
+            G.offsets.boards,G.past=1,nil
+            G.render()
+        end,view==key and "active" or "quiet")
     end
-    for row=1,5 do
+    filterButton(302,96,"All","all")
+    filterButton(404,150,"Taking entries","open")
+    filterButton(560,96,"Past","past")
+    local rows=G.pastOnly and 6 or 7
+    if G.pastOnly then
+        -- Older boards live with their hosts. This sends a request, so it sits
+        -- apart from the filters at the bottom of the list.
+        label(46,532,565,44,"Archive hides a raffle from All. Restore brings it back.\nRemove deletes your local copy. The host keeps the original.",13,muted,"LEFT",true)
+        button(626,536,250,34,"Ask hosts for older raffles",function()
+            G.past=(G.past or 0)%30+1; G.activeOnly=nil; G.search.raffles=""; G.offsets.boards=1; G.fetchArchive(G.past)
+            G.notice("Asked online hosts for older raffle #"..G.past..". Press again to go further back.")
+            G.render()
+        end)
+    end
+    local offset = page("boards",#list,rows,760,172)
+    if #list == 0 then
+        local filtered = filter~="" or G.activeOnly or G.pastOnly
+        label(56,268,808,38,filtered and "No matching raffles" or "No raffles here yet",21,white,"CENTER")
+        label(72,311,776,52,filtered and "Clear your search or choose All." or
+            "Joining a raffle? Refresh when your host is online.\nHosting one? Choose New raffle to start a private draft.",15,muted,"CENTER",true)
+        if filtered then
+            button(373,373,174,34,"Clear filters",function()
+                G.activeOnly,G.search.raffles,G.offsets.boards,G.pastOnly=nil,"",1,nil
+                G.render()
+            end,"active")
+        end
+    end
+    for row=1,rows do
         local key = list[offset+row]
         if key then
             local r = G.db.boards[key]
-            local y = 303+(row-1)*53
-            rect(26,y,868,49,panel)
-            label(42,y,338,49,r.title,15)
-            label(394,y,222,49,r.host == G.me and "Hosted by you" or G.short(r.host),13,muted)
-            label(622,y,140,49,G.status(r),13,r.phase=="open" and mint or gold)
-            button(776,y+8,102,33,"Open",function() G.go(key) end)
+            local y = 210+(row-1)*53
+            local host = G.host(r)
+            local color = G.accepting(r) and mint or r.phase=="draft" and lilac or gold
+            rect(42,y,836,1,border,"BORDER")
+            rect(43,y+10,3,33,color,"BORDER")
+            label(57,y+3,G.pastOnly and 348 or 470,25,r.title,15)
+            local count=#r.bundles
+            label(57,y+28,G.pastOnly and 348 or 470,20,(host and "Hosted by you" or "Host  "..G.short(r.host)).."   /   "..count..(count==1 and " prize" or " prizes"),12,muted)
+            if G.pastOnly and not host and key~=G.db.hosted and key~=G.db.finalKey and not G.inheritedDraft(key) and not (G.pending and G.pending.key==key) then
+                confirm("forget"..key,"Remove",413,y+9,115,function()
+                    if G.db.boards[key]~=r or (r.phase~="done" and r.phase~="cancelled") then return G.notice("Board changed. Review it again.") end
+                    for i,v in ipairs(G.db.order) do if v==key then table.remove(G.db.order,i); break end end
+                    G.db.boards[key],G.seen[key],G.plans[key],G.observed[key],G.unverified[key]=nil,nil,nil,nil,nil
+                    if G.db.hidden then G.db.hidden[key]=nil end
+                    G.notice("Removed this local copy. The host keeps the original.")
+                end,"quiet")
+            end
+            if G.pastOnly then
+                local hidden=G.db.hidden and G.db.hidden[key]
+                button(630,y+9,118,34,hidden and "Restore" or "Archive",function()
+                    G.db.hidden=G.db.hidden or {}
+                    G.db.hidden[key]=not hidden or nil
+                    G.notice(hidden and "Restored to the main list." or "Hidden locally. Find it under Past raffles.")
+                    G.render()
+                end)
+            end
+            if G.pastOnly then
+                label(536,y,90,50,G.status(r),14,color,"RIGHT")
+            else
+                label(536,y+3,207,25,G.status(r),14,color,"RIGHT")
+                local left,earned=G.balance(r,G.me)
+                local mine
+                if r.phase=="open" and host then
+                    -- Hosts care about the raffle as a whole, not their own tickets.
+                    mine=G.hostSummary(r); left=0
+                elseif r.phase=="open" then
+                    if earned==0 then
+                        if not host then mine="You have no tickets yet" end
+                    else
+                        mine=left>0 and G.countLabel(left,"ticket").." to place" or "All tickets placed"
+                    end
+                elseif r.phase=="draft" then mine="Only you can see this"
+                elseif host and (r.phase=="locked" or r.phase=="done") and G.owedFor(r)>0 then
+                    mine=G.countLabel(G.owedFor(r),"prize").." to send"; left=1
+                elseif host and r.phase=="done" then mine="All prizes sent"
+                elseif r.phase=="locked" then mine=earned>0 and "Drawing in progress" or nil
+                elseif r.phase=="done" and earned>0 then
+                    local wins=0
+                    for _,b in ipairs(r.bundles) do if b.winner==G.me then wins=wins+1 end end
+                    mine=wins>0 and ("You won "..G.countLabel(wins,"prize")) or "No wins this time"
+                    if wins>0 then left=1 end
+                end
+                if mine then label(536,y+28,207,20,mine,12,left>0 and gold or muted,"RIGHT") end
+            end
+            local function openBoard()
+                G.listView={search=G.search.raffles,page=G.offsets.boards}
+                G.go(key,G.pastOnly and "Results" or nil)
+            end
+            button(43,y,G.pastOnly and 362 or 709,50,"",openBoard,"hit")
+            button(762,y+9,114,34,G.pastOnly and "Results" or "View",openBoard,"active")
         end
     end
 end
 
 local function create()
-    button(26,86,116,31,"<  Raffles",function() G.go(nil) end)
+    button(26,86,116,31,"< Raffles",function() G.go(nil) end)
     rect(160,126,600,393,panel)
     label(194,154,536,35,"Start a guild raffle",25)
     label(194,202,536,22,"Raffle name",14,muted)
     field(194,230,530,"title","Guild raffle",58)
-    label(194,280,310,23,"Donation item",14,muted)
+    label(194,280,310,23,"Entry item",14,muted)
     local item = field(194,308,312,"unit","Linen cloth",32)
     label(526,280,200,23,"Units per ticket",14,muted)
     local rate = field(526,308,198,"rate","5",6,true)
@@ -251,17 +374,17 @@ local function create()
     local function preview()
         local unit, n = G.clean(G.form.unit), G.number(G.form.rate)
         if unit=="" or #unit>32 or not n or n==0 then
-            rule:SetText((unit=="" or #unit>32) and "Enter a donation item." or "Enter a ticket rate from 1 to 100,000.")
-            example:SetText("Choose how many items a player needs to donate to earn one ticket.")
+            rule:SetText((unit=="" or #unit>32) and "Enter an entry item." or "Enter a ticket rate from 1 to 100,000.")
+            example:SetText("Choose how many items a player needs to turn in to earn one ticket.")
             return
         end
         rule:SetText(n.." "..unit.." = 1 ticket")
         if n==1 then
-            example:SetText("Each item earns one ticket. A player who donates 10 gets 10 tickets.")
+            example:SetText("Each item earns one ticket. A player who turns in 10 gets 10 tickets.")
         else
             local extra = math.floor(n/2)
             local carry = extra==1 and "The extra item counts" or ("The extra "..extra.." count")
-            example:SetText("A player who donates "..(n+extra).." earns 1 ticket. "..carry.." toward their next ticket.")
+            example:SetText("A player who turns in "..(n+extra).." earns 1 ticket. "..carry.." toward their next ticket.")
         end
     end
     item.afterEdit,rate.afterEdit=preview,preview
@@ -283,6 +406,7 @@ end
 local function prizeChanged(r,f)
     f = f or G.form
     local b = r.bundles[f.editing]
+    if f.single then return true end
     if (f.itemID or "") ~= "" or (f.prize or "") ~= (b and b.title or "")
         or (f.contents or "") ~= (b and b.contents or "") then return true end
     if not b then return f.items and #f.items>0 end
@@ -296,66 +420,173 @@ local function prizeChanged(r,f)
 end
 
 function G.hasWork(r,f)
-    return creditChanged(r,f) or prizeChanged(r,f)
+    return (f or G.form).rulesDraft or creditChanged(r,f) or prizeChanged(r,f)
 end
 
 local function unfinished(r)
     if r.host ~= G.me then return false end
+    if G.form.rulesDraft then G.notice("Save or reset the changes in Setup first."); return true end
     if r.phase=="draft" and prizeChanged(r) then
-        G.notice("Finish the bundle in Organize. Save it or click Cancel first.")
+        G.notice("Finish your prize in Prizes. Save it or choose Cancel.")
         return true
     end
     if (r.phase=="draft" or r.phase=="open") and creditChanged(r) then
-        G.notice("Unsaved donation. In Organize, save it or click Clear form first.")
+        G.notice("Save the unfinished entry or choose Clear form first.")
         return true
     end
 end
 
 local function boardHeader(r)
-    button(25,77,85,30,"<  Raffles",function() if not unfinished(r) then G.go(nil) end end,"quiet")
-    label(124,72,478,35,r.title,22)
-    label(125,109,507,20,"Host  " .. G.short(r.host) .. "     /     " .. r.rate .. " " .. r.unit .. " per ticket",13,muted)
-    local actor=G.actor(r)
-    local available,earned=G.balance(r,actor)
-    local title=G.proxy and ("For "..G.short(actor)) or (G.guest and G.short(actor) or (available.." tickets left"))
-    label(620,74,268,28,title,18,gold,"RIGHT")
-    local summary=(G.proxy or G.guest) and (available.." left  /  "..earned.." earned") or ((earned-available).." placed  /  "..earned.." earned")
-    label(640,106,248,20,summary,13,muted,"RIGHT")
-    local tabs={"Bundles","Tickets","Ledger"}
-    if G.host(r) then tabs[#tabs+1]="Organize" end
-    tabs[#tabs+1]="Results"
-    tabs[#tabs+1]="Tools"
-    for i,name in ipairs(tabs) do
-        button(26+(i-1)*93,143,89,32,name,function() tab(name) end,G.page==name and "active" or "quiet")
+    G.balanceLabel=nil
+    local host=G.host(r)
+    local _,hostEarned=G.balance(r,G.me)
+    local personal=not host or G.proxy or G.page=="Tickets" or (r.phase=="open" and G.page=="Bundles" and hostEarned>0)
+    button(26,79,99,34,"< Raffles",function() G.go(nil) end)
+    label(141,63,475,30,r.title,21)
+    local byline=host and "Hosting" or "Host  "..G.short(r.host)
+    local rate=r.rate.." "..r.unit.." per ticket"
+    if #(r.rules or {})>0 then rate=rate.."  +"..#r.rules.." more" end
+    label(141,94,475,21,byline.."   /   "..rate,13,muted)
+    local wins=r.unique and "One win each" or "Repeat wins allowed"
+    label(141,115,475,22,wins..((G.accepting(r) or r.phase=="draft") and "   •   "..G.handInText(r) or ""),13,lilac)
+    if #(r.rules or {})>0 and not host then
+        button(141,94,475,21,"",function() G.tool("Rules") end,"hit")
     end
-    label(586,144,111,30,G.status(r),13,G.accepting(r) and mint or gold,"RIGHT")
-    if r.id=="demo" then
-        button(706,143,96,32,G.guest and "Host view" or "Reset demo",function()
-            if G.guest then G.guest=nil; tab("Organize") else G.demoStart() end
-        end)
-        button(808,143,86,32,"Practice",G.practice)
-    elseif r.phase=="draft" then
-        button(717,143,177,32,"Raffle settings",function() G.tool("Setup") end,"active")
+    -- One header on every tab: status on top, your tickets (or the prize count) below.
+    local available,earned=G.balance(r,G.actor(r))
+    local count=#r.bundles
+    local prizes=count..(count==1 and " prize" or " prizes")
+    label(622,63,272,30,G.status(r),18,G.accepting(r) and mint or r.phase=="draft" and lilac or gold,"RIGHT")
+    if G.accepting(r) then label(622,94,272,21,G.cutoff(r),13,muted,"RIGHT") end
+    local sub,color=prizes,muted
+    if r.phase=="draft" then
+        sub=G.form.rulesDraft and (G.page=="Setup" and "Unsaved settings • Save settings" or "Unsaved settings • See Setup") or "Private until you start the raffle"
+    elseif G.host(r) and not G.proxy and r.phase=="open" and G.page~="Tickets" and G.page~="Bundles" then
+        sub=G.hostSummary(r)
+    elseif personal or earned>0 then
+        local who=G.proxy and (G.short(G.proxy)..":  ") or ""
+        if r.phase=="open" then
+            sub=earned==0 and (G.proxy and who.."No tickets" or "You have no tickets yet") or (who..G.countLabel(available,"ticket").." left")
+            color=available>0 and gold or muted
+        elseif earned>0 then
+            local wins=0
+            for _,b in ipairs(r.bundles) do if b.winner==G.actor(r) then wins=wins+1 end end
+            sub=wins>0 and (who.."Won "..G.countLabel(wins,"prize")) or r.phase=="locked" and (who.."Drawing in progress") or (who.."No wins this time")
+            color=wins>0 and gold or muted
+        end
+    end
+    local subLabel=label(622,115,272,22,sub,13,color,"RIGHT")
+    if r.phase=="open" and earned>0 and not G.proxy then G.balanceLabel=subLabel end
+
+    local tabs={}
+    local function add(id,caption) tabs[#tabs+1]={id,caption} end
+    local draft=host and r.phase=="draft" and not r.inherited and not r.awaiting
+    local managing=host and (r.phase=="draft" or r.phase=="open")
+    if managing and not r.awaiting and not r.offer then add("Setup","Setup") end
+    -- Players start from their tickets; hosts start from setup and prizes.
+    if not managing then add("Tickets","My tickets") end
+    add(draft and "PrizeSetup" or "Bundles","Prizes")
+    if managing then add("Organize","Entries"); add("Tickets","My tickets") end
+    if G.proxy then add("ProxyTickets","Their tickets") end
+    if not managing then add("Ledger","Entries") end
+    if r.phase=="locked" or r.phase=="done" or r.phase=="cancelled" or G.page=="Results" then add("Results","Results") end
+    add("Tools","More")
+    local active=G.page
+    if active=="Organize" and not managing then active="Results" end
+    if active=="Tickets" and G.proxy then active="ProxyTickets" end
+    if managing and active=="Ledger" then active="Organize" end
+    if draft and active=="Bundles" then active="PrizeSetup" end
+    if active=="Tools" then
+        if G.sub=="Setup" then active="Setup"
+        elseif draft and (G.sub=="Prizes" or G.sub=="BagSearch") then active="PrizeSetup"
+        elseif G.sub=="Breakdown" and G.toolOrigin=="Tickets" then active="Tickets"
+        elseif G.sub=="Draw" and G.toolOrigin~="Tools" then active="Results"
+        elseif G.sub=="Breakdown" or G.sub=="Review" or G.sub=="Mail" then active=managing and "Organize" or "Ledger"
+        elseif G.sub=="History" and (G.toolOrigin=="Organize" or G.toolOrigin=="Ledger") then active=managing and "Organize" or "Ledger" end
+    end
+    local width=math.min(126,math.floor(550/#tabs))
+    for i,entry in ipairs(tabs) do
+        local id=entry[1]
+        local x=26+(i-1)*width
+        local selected=active==id
+        button(x,142,width-5,34,entry[2],function()
+            if id=="Setup" then
+                if not selected then G.tool("Setup") end
+            elseif id=="ProxyTickets" then tab("Tickets")
+            elseif id=="Tickets" then G.proxy=nil; tab("Tickets")
+            elseif id=="Bundles" then G.returnPage=nil; G.compactList=G.compact; tab(id)
+            else tab(id) end
+        end,(selected or (id=="Tickets" and not G.proxy and G.accepting(r) and G.balance(r,G.me)>0)) and "active" or "quiet")
+        if selected then rect(x,176,width-5,2,gold,"BORDER") end
+    end
+    if host and not G.proxy and r.phase=="open" and not r.offer and not r.awaiting then
+        button(584,143,108,32,"Announce",function() G.tool("Announce") end,"active")
+    end
+    if r.phase=="draft" then
+        label(710,143,184,32,#r.bundles..(#r.bundles==1 and " prize" or " prizes"),13,lilac,"RIGHT")
     else
-        local status="Rev "..r.rev
+        local status=""
         if r.host~=G.me and (not G.seen[G.current] or GetTime()-G.seen[G.current]>65) then status="Saved copy" end
         if G.unverified[G.key(r)] then status="Unconfirmed" end
-        label(699,144,101,30,status,12,muted,"RIGHT")
-        button(804,143,90,32,"Refresh",function()
-            if r.host == G.me and G.db.hosted ~= G.key(r) then return G.notice("Archived raffle. Use Fetch past raffle from the list.") end
-            if r.host == G.me then G.publish(); G.notice("Board queued for guild sync.")
+        if r.demo then label(600,144,200,30,"Practice raffle",13,gold,"RIGHT")
+        else label(699,144,101,30,status,12,muted,"RIGHT") end
+        button(804,143,90,32,host and "Sync" or "Refresh",function()
+            if r.host == G.me and G.db.hosted ~= G.key(r) then return G.notice("Archived raffle. Open Past raffles and choose Ask hosts for older raffles.") end
+            if r.host == G.me then G.publish(); G.notice("Sync updates GuildDraw users. It does not post in guild chat.")
+            elseif r.demo then G.notice("Demo raffle. Nothing to refresh, and nothing is sent.")
             else G.notice("Requested the latest board from the host."); G.discover() end
         end)
     end
 end
 
-local function bidControls(r,b)
+local function odds(count,total)
+    if count==0 or total==0 then return "0%" end
+    if count==total then return "100%" end
+    local percent=100*count/total
+    if percent<.1 then return "<0.1%" end
+    if percent>99.9 then return ">99.9%" end
+    return string.format("%.1f%%",percent)
+end
+
+-- A direct credit check must never silently select a different player.
+function G.checkLedger(name)
+    G.search.term,G.search.exact=G.short(name),name
+    G.person,G.offsets.people,G.offsets.allocations=name,1,1
+    tab("Ledger")
+end
+
+function G.previewBalance(r,name,left,changes)
+    if G.ticketSaved and changes~=0 then G.notice("") end
+    G.updateFooter(r)
+    if not G.balanceLabel or G.proxy then return end
+    local text=G.countLabel(G.balance(r,name),"ticket").." left"
+    if not left then text="Check quantities"
+    elseif changes>0 then text=left<0 and ("Over by "..(-left)) or (left.." left after edits  •  not saved") end
+    G.balanceLabel:SetText(text)
+    G.balanceLabel:SetTextColor(rgb(changes and changes>0 and coral or gold))
+end
+
+local function bidControls(r,total)
     local name=G.actor(r)
     local person=r.people[name]
-    if not G.accepting(r) or not person or select(2,G.balance(r,name))==0 then
-        local msg=not G.accepting(r) and "Entries paused. Review your confirmed tickets in Ledger." or
-            "No tickets credited yet. Ask the host to check your donation and full character name."
-        label(377,492,490,69,msg,14,gold,"LEFT",true)
+    local stalled=G.unverified[G.key(r)]
+    local waiting=not G.host(r) and G.pending
+    if stalled or waiting or not G.accepting(r) or not person or select(2,G.balance(r,name))==0 then
+        local needed=r.rate-(person and person.donated or 0)
+        local msg,caption,action=needed.." "..r.unit.." needed for your first ticket. "..G.handInText(r)..".","How to earn",function() tab("Tickets") end
+        if r.demo then msg="No tickets for you in this practice raffle. No items are needed." end
+        if stalled then
+            msg,caption="Delivery uncertain. Check with the host before trying again.","Refresh entries"
+            action=function() G.discover(); G.notice("Waiting for a fresh copy of the entries from the host.") end
+        elseif waiting then
+            msg,caption,action=waiting.key==G.key(r) and "Entry sent. The list below shows confirmed tickets only." or "Another raffle entry is waiting for confirmation.","Waiting for host…",nil
+        elseif not G.accepting(r) then
+            msg,caption,action="Placement paused. Review confirmed tickets in Entries.","View entries",function() G.checkLedger(name) end
+        elseif G.host(r) and not G.proxy then
+            msg,caption,action="No tickets for your character. Record an entry to earn tickets.","Record entries",function() tab("Organize") end
+        end
+        label(377,326,314,66,msg,14,white,"LEFT",true)
+        button(701,342,171,34,caption,action,"active")
         return
     end
     local plan,left=G.plan(r,name)
@@ -363,21 +594,37 @@ local function bidControls(r,b)
     local max=plan and math.max(0,left+plan[G.index]) or G.balance(r,name)+allocated
     local key=name..":"..G.index
     local seq=person.seq
-    local who = G.proxy and "For " .. G.short(name) or "Your entry"
-    label(377,491,G.proxy and 338 or 294,23,who .. "    /    " .. allocated .. " placed",14,gold)
-    if G.proxy then
-        button(723,488,149,26,"Back to my entries",function() G.proxy=nil; G.render() end)
-    else label(678,491,195,23,"Set total  ·  Max " .. max,13,muted,"RIGHT") end
-    local box = field(418,525,65,key,allocated,6,true,G.amounts)
+    label(377,323,173,24,G.proxy and "For "..G.short(name) or "Your ticket total",14,gold)
+    local preview=label(554,323,318,24,"",13,white,"RIGHT")
+    local box = field(418,354,65,key,allocated,6,true,G.amounts)
+    local minus,plus,rest,clear,submit
+    local function update()
+        local n=G.number(box:GetText())
+        local text
+        if not n or n>max then text="Enter a total from 0 to "..max
+        elseif n==allocated then text=allocated.." confirmed    /    up to "..max
+        elseif n==0 then text="Choose Save tickets to clear this prize"
+        else text="Preview   "..odds(n,total-allocated+n).." chance    /    "..(max-n).." left" end
+        preview:SetText(text)
+        local _,remaining,changes=G.plan(r,name)
+        styleButton(minus,nil,n~=nil and n>0)
+        styleButton(plus,nil,n~=nil and n<max)
+        styleButton(rest,nil,n~=max)
+        styleButton(clear,nil,n~=0)
+        styleButton(submit,remaining and remaining>=0 and "gold" or nil,changes~=0)
+        G.previewBalance(r,name,remaining,changes)
+    end
+    box.afterEdit=update
     local function set(n)
         G.amounts[key] = tostring(math.min(max,math.max(0,n)))
         box:SetText(G.amounts[key])
         box:ClearFocus()
+        update()
     end
-    button(377,524,34,34,"-",function() set((tonumber(box:GetText()) or 0)-1) end)
-    button(490,524,34,34,"+",function() set((tonumber(box:GetText()) or 0)+1) end)
-    button(533,524,52,34,"All",function() set(max) end)
-    button(592,524,62,34,"Clear",function() set(0) end)
+    minus=button(377,353,34,34,"-",function() set((tonumber(box:GetText()) or 0)-1) end)
+    plus=button(490,353,34,34,"+",function() set((tonumber(box:GetText()) or 0)+1) end)
+    rest=button(533,353,81,34,"Use rest",function() set(max) end)
+    clear=button(620,353,90,34,"Clear",function() set(0) end)
     local function save()
         G.amounts[key]=box:GetText()
         local values,remaining=G.plan(r,name)
@@ -391,13 +638,8 @@ local function bidControls(r,b)
         if remaining<0 then return tab("Tickets") end
         G.savePlan(r,name,seq)
     end
-    if G.unverified[G.key(r)] then
-        button(669,524,203,34,"Refresh ledger",function() G.discover(); G.notice("Waiting for a fresh ledger from the host.") end,"active")
-    elseif not G.host(r) and G.pending then
-        button(669,524,203,34,"Waiting for host…")
-    else
-        button(669,524,203,34,"Save entry",save,"gold")
-    end
+    submit=button(716,353,156,34,"Save tickets",save,"gold")
+    update()
 end
 
 local quality = { [0]="acacac", [1]=white, [2]="73e567", [3]="70b8ff", [4]="cb98ff", [5]="ffac53" }
@@ -426,7 +668,7 @@ local function itemRow(x,y,width,item,size,editable)
     if not editable then label(x+width-58,y,56,size+4,"×" .. item.qty,13,gold,"RIGHT") end
     local target = button(x,y,width,size+4,"",function()
         local _,link = itemInfo(item.id)
-        if IsShiftKeyDown() and not (G.form.picking and G.page=="Organize") then
+        if IsShiftKeyDown() and not (G.form.picking and G.page=="PrizeSetup") then
             if link and ChatFrameUtil.InsertLink(link) then return end
             return G.notice("Open a chat input first, then Shift-click the item to share its link.")
         end
@@ -440,54 +682,114 @@ local function itemRow(x,y,width,item,size,editable)
     target:SetScript("OnLeave",function() GameTooltip:Hide() end)
 end
 
-local function inspectBundle(b)
+local function inspectBundle(b,draft)
     rect(351,191,543,387,panel)
     label(373,201,337,35,b.title,18)
-    button(724,205,148,30,"Back to entries",function() G.inspect=nil; G.render() end,"active")
-    label(373,239,493,20,"Click for details   /   Shift-click to link in chat",12,muted)
-    local offset = page("prizes",#b.items,6,759,540)
+    if draft then
+        button(724,205,148,30,"< Prizes",function() tab("PrizeSetup") end,"active")
+    else
+        button(724,205,148,30,"< Prize",function() G.inspect=nil; G.render() end,"active")
+    end
+    label(373,239,493,20,#b.items>0 and "Click for details   /   Shift-click to link in chat" or "Prize description",12,muted)
+    local offset = page(draft and "preview"..G.index or "prizes",#b.items,6,draft and 602 or 759,540)
     for i=1,6 do
         local item = b.items[offset+i]
         if item then itemRow(374,265+(i-1)*34,493,item,26) end
     end
-    label(374,471,491,69,b.contents,13,white,"LEFT",true)
+    local top=265+math.min(6,#b.items)*34
+    label(374,top,491,530-top,b.contents,13,white,"LEFT",true)
+    if draft then label(374,535,220,27,"Private prize preview",13,lilac) end
 end
 
 local function bundles(r)
-    local start = page("bundles",#r.bundles,6,206,187)
-    label(26,187,165,24,"PRIZES   /   " .. #r.bundles,12,lilac)
-    for row = 1,6 do
+    if #r.bundles==0 then
+        rect(26,191,868,387,panel)
+        if G.host(r) and r.phase=="draft" and not r.inherited and G.editable(r) then
+            local resume=G.form.editing or prizeChanged(r)
+            label(86,266,748,41,resume and "Finish your first prize" or "What can players win?",23,white,"CENTER")
+            label(123,314,674,55,"Group items for one winner in a bundle. Each bundle gets its own draw.",15,muted,"CENTER",true)
+            button(350,385,220,40,resume and "Resume prize" or "+ Add prize",function() G.startBundle(r) end,"gold")
+        else
+            label(86,290,748,41,"No prizes available",22,white,"CENTER")
+            button(350,355,220,38,"< Raffles",function() G.go(nil) end,"active")
+        end
+        return
+    end
+    if not r.bundles[G.index] then G.index,G.offsets.bundles=1,1 end
+    if G.compact and G.compactList and r.phase~="draft" then
+        local first=page("bundles",#r.bundles,6,760,187)
+        label(26,187,666,26,"Choose a prize to see items and place tickets",16,lilac)
+        for i=1,6 do
+            local k=first+i
+            local b=r.bundles[k]
+            if b then
+                local y=220+(i-1)*59
+                local _,total=G.entries(r,k)
+                local me=r.people[G.actor(r)]
+                rect(26,y,868,54,panel)
+                prizeIcon(39,y+7,39,b)
+                label(92,y,442,54,b.title,18)
+                label(536,y,333,54,(me and me.bids[k] or 0).." placed   /   "..total.." eligible   ›",16,gold,"RIGHT")
+                button(26,y,868,54,"",function() showBundle(k) end,"hit")
+            end
+        end
+        return
+    end
+    local count=G.expanded and 8 or 6
+    local start = (not G.compact or r.phase=="draft") and page("bundles",#r.bundles,count,206,187) or 0
+    if G.returnPage then
+        button(26,185,168,28,"< "..({Tickets="My tickets",Ledger="Entries",Results="Results"})[G.returnPage],function() tab(G.returnPage) end,"active")
+    else label(26,187,165,24,r.phase=="draft" and "Preview prizes" or "Choose a prize",15,lilac) end
+    if G.compact and r.phase~="draft" then
+        button(26,223,304,43,"< All prizes",function() G.compactList=true; G.render() end,"active")
+        local b=r.bundles[G.index]
+        label(26,285,304,85,b.title,20,gold,"LEFT",true)
+        label(26,381,304,120,"One winner receives all items in this prize.",16,muted,"LEFT",true)
+    end
+    for row = 1,G.compact and r.phase~="draft" and 0 or count do
         local i = start+row
         local b = r.bundles[i]
         if b then
-            local y = 219+(row-1)*60
+            local height=G.expanded and 45 or 60
+            local y = 219+(row-1)*height
             local active = G.index == i
-            rect(26,y,305,55,active and "34304e" or panel)
-            if active then rect(26,y,3,55,lilac,"BORDER") end
-            prizeIcon(39,y+10,35,b)
-            label(86,y+5,232,23,b.title,14)
-            local _,total = G.entries(r,i)
+            rect(26,y,305,height-3,active and "34304e" or panel)
+            if active then rect(26,y,3,height-3,lilac,"BORDER") end
+            prizeIcon(39,y+(G.expanded and 4 or 10),35,b)
+            label(86,y+(G.expanded and 0 or 5),232,21,b.title,14)
+            local eligible,total = G.entries(r,i)
             local me = r.people[G.actor(r)]
             local mine = me and me.bids[i] or 0
             local status = b.roll and "Drawn" or (mine > 0 and (mine .. " placed") or G.types[b.category])
-            label(86,y+28,121,20,status,12,mine > 0 and gold or categoryColor[b.category])
-            label(211,y+28,105,20,total .. " tickets",12,muted,"RIGHT")
-            button(26,y,305,55,"",function() showBundle(i) end,"hit")
+            if mine>0 and not b.roll then
+                status="Already won"
+                for _,e in ipairs(eligible) do
+                    if e.name==G.actor(r) then status=mine.." • "..odds(mine,total); break end
+                end
+            end
+            if r.phase=="draft" then status=G.types[b.category] end
+            label(86,y+(G.expanded and 21 or 28),121,20,status,12,mine > 0 and gold or categoryColor[b.category])
+            local detail=r.phase=="draft" and (#b.items==0 and "Notes only" or #b.items==1 and (b.items[1].qty>1 and (b.items[1].qty.." of one item") or "1 item") or #b.items.." different items")
+                or total..(total==1 and " ticket" or " tickets")
+            label(211,y+(G.expanded and 21 or 28),105,20,detail,12,muted,"RIGHT")
+            button(26,y,305,height-3,"",function() showBundle(i) end,"hit")
         end
     end
     local b = r.bundles[G.index]
-    if not b then
-        label(355,314,510,50,"Add prizes under Organize to get started.",16,muted,"CENTER")
-        return
-    end
-    if G.inspect then return inspectBundle(b) end
+    if G.inspect or r.phase=="draft" then return inspectBundle(b,r.phase=="draft") end
     local rows,total = G.entries(r,G.index)
     rect(351,191,543,387,panel)
     prizeIcon(377,210,50,b)
     label(443,203,248,23,G.types[b.category],13,categoryColor[b.category])
     label(443,226,283,35,b.title,19)
-    local caption = #b.items > 0 and ("All items (" .. #b.items .. ")") or "Prize details"
-    button(730,214,141,32,caption,function() G.inspect=true; G.offsets.prizes=1; G.render() end,"active")
+    -- Only offer the full view when something is hidden here: more than four
+    -- items, notes beside items, or notes too long for the space below.
+    local notes=G.clean(b.contents or "")~=""
+    local caption=#b.items>4 and ("All items (" .. #b.items .. ")") or (#b.items>0 and notes and "Items & notes")
+        or (#b.items==0 and #b.contents>140 and "Prize details")
+    if caption then
+        button(730,214,141,32,caption,function() G.inspect=true; G.offsets.prizes=1; G.render() end,"active")
+    end
     if #b.items == 0 then
         label(377,263,494,52,b.contents,13,muted,"LEFT",true)
     else
@@ -498,141 +800,282 @@ local function bundles(r)
             itemRow(x,y,columns and 241 or 494,b.items[i],20)
         end
     end
-    rect(377,318,495,1,border,"BORDER")
-    label(377,323,214,25,#rows .. " players   /   " .. total .. " tickets",13,white)
+    rect(351,318,543,80,"25253b")
+    if r.phase == "open" then bidControls(r,total)
+    elseif b.roll then
+        label(377,325,495,33,G.short(G.winner(r,G.index)) .. " wins",20,gold)
+        local source=b.manual and "Manual" or total==1 and "Sole ticket" or
+            r.host==G.me and "WoW roll" or b.chatMatch and "Matching roll seen in chat" or "Reported by host"
+        label(377,359,495,25,"Winning ticket #" .. b.roll .. " of " .. total.."  •  "..source,14,muted)
+    elseif r.phase == "cancelled" then label(377,335,495,42,r.handoff and ("Transferred to "..r.handoff) or "The host cancelled this raffle.",15,muted)
+    elseif total == 0 then label(377,335,495,42,"No eligible tickets. This bundle is skipped.",15,muted)
+    else
+        label(377,341,296,32,"Locked   /   Tickets 1–" .. total,15,mint)
+        if G.host(r) then
+            button(675,340,196,34,"Draw winner",function() G.draw(r,G.index) end,"gold")
+        end
+    end
     for i,entry in ipairs(rows) do
         if entry.name==G.actor(r) then
-            button(593,323,156,24,string.format("Mine  %.1f%%",entry.count*100/total),function()
+            button(593,405,156,24,(G.proxy and "Their chance  " or "Your chance  ")..odds(entry.count,total),function()
                 G.offsets.entries=math.ceil(i/4); G.render()
             end,"active")
             break
         end
     end
-    local first = page("entries",#rows,4,757,323)
-    label(377,350,165,18,"PLAYER",11,muted)
-    label(552,350,92,18,"TICKETS",11,muted,"RIGHT")
-    label(648,350,112,18,"RANGE",11,muted,"RIGHT")
-    label(767,350,104,18,"CHANCE",11,muted,"RIGHT")
-    if #rows == 0 then label(377,389,494,45,"No entries yet",15,muted,"CENTER") end
+    if G.proxy then
+        button(377,405,204,25,"Done",function() tab("Ledger") end)
+    else
+        label(377,405,214,25,#rows .. (#rows==1 and " player" or " players") .. "   /   " .. total .. (total==1 and " ticket" or " tickets"),13,white)
+    end
+    if r.unique and (r.phase=="locked" or r.phase=="done") then
+        local eligible={}
+        for _,row in ipairs(rows) do eligible[row.name]=true end
+        for _,name in ipairs(G.names(r)) do
+            local count=r.people[name].bids[G.index]
+            if count and count>0 and not eligible[name] then
+                rows[#rows+1]={name=name,count=count,excluded=true}
+            end
+        end
+    end
+    if #rows == 0 then
+        label(377,462,494,45,"No entries yet",15,muted,"CENTER")
+        return
+    end
+    local first = page("entries",#rows,4,757,405)
+    local starred=false
+    for _,row in ipairs(rows) do if row.proxy then starred=true end end
+    label(377,435,190,18,starred and "PLAYER   (* placed by host)" or "PLAYER",11,muted)
+    label(574,435,70,18,"TICKETS",11,muted,"RIGHT")
+    label(648,435,112,18,"RANGE",11,muted,"RIGHT")
+    label(767,435,104,18,"CHANCE",11,muted,"RIGHT")
     for row=1,4 do
         local entry = rows[first+row]
         if entry then
-            local y = 370+(row-1)*26
+            local y = 458+(row-1)*26
             local you = entry.name == G.actor(r)
-            local winner = b.roll and b.roll >= entry.first and b.roll <= entry.last
+            local winner = not entry.excluded and b.roll and b.roll >= entry.first and b.roll <= entry.last
             label(377,y,203,24,G.short(entry.name) .. (entry.proxy and " *" or ""),13,winner and gold or you and mint or white)
             label(587,y,57,24,entry.count,13,white,"RIGHT")
-            label(646,y,114,24,entry.first .. "–" .. entry.last,12,muted,"RIGHT")
-            rect(775,y+11,38,4,border,"BORDER")
-            rect(775,y+11,math.max(1,38*entry.count/total),4,you and mint or lilac,"ARTWORK")
-            label(816,y,56,24,string.format("%.1f%%",entry.count*100/total),12,white,"RIGHT")
+            if entry.excluded then
+                label(646,y,226,24,"Already won • excluded",13,muted,"RIGHT")
+            else
+                label(646,y,114,24,entry.first .. "–" .. entry.last,12,muted,"RIGHT")
+                rect(775,y+11,38,4,border,"BORDER")
+                rect(775,y+11,math.max(1,38*entry.count/total),4,you and mint or lilac,"ARTWORK")
+                label(816,y,56,24,odds(entry.count,total),12,white,"RIGHT")
+            end
         end
     end
-    rect(377,482,495,1,border,"BORDER")
-    if r.phase == "open" then bidControls(r,b)
-    elseif b.roll then
-        label(377,496,495,33,G.short(G.winner(r,G.index)) .. " wins",20,gold)
-        local source=b.manual and "Manual" or r.id=="demo" and "Practice" or total==1 and "Sole ticket" or
-            r.host==G.me and "WoW roll" or b.chatMatch and "Matching roll seen in chat" or "Reported by host"
-        label(377,530,495,25,"Winning ticket #" .. b.roll .. " of " .. total.."  •  "..source,14,muted)
-    elseif r.phase == "draft" then label(377,489,495,35,"Open entries in Organize when your prizes are ready.",14,muted)
-    elseif r.phase == "cancelled" then label(377,505,495,42,r.handoff and ("Transferred to "..r.handoff) or "The host cancelled this raffle.",15,muted)
-    elseif total == 0 then label(377,505,495,42,"No eligible tickets. This bundle is skipped.",15,muted)
+end
+
+local function donationFor(r,name,edit)
+    local f,p=G.form,r.people[name]
+    if creditChanged(r) then
+        tab("Organize")
+        return G.notice("Save or clear the unfinished entry before starting another.")
+    end
+    f.reduceFor,f.targetPlaced,f.material=nil,nil,0
+    f.donor,f.creditRev=edit and name or nil,edit and (p.creditRev or 0) or nil
+    f.player=G.short(name)
+    f.donated,f.extra=edit and tostring(p.donated) or "0",edit and tostring(p.extra) or "0"
+    tab("Organize")
+end
+
+-- Keep the source fixed while the host chooses an existing record to keep.
+local function recordAction(r,action)
+    local name,target=action.source,action.target
+    local function cancel() G.sub=nil; G.notice(""); G.render() end
+    label(560,207,314,30,action.merge and "Merge records" or "Remove player",18,gold)
+    label(560,239,314,42,name,15,white,"LEFT",true)
+    button(560,521,130,34,"Cancel",cancel)
+    if action.merge and not target then
+        label(560,281,314,32,"Merge into which player? Their records are combined and this one is removed.",12,lilac,"LEFT",true)
+        local search=field(560,315,185,"match","",90,false,action)
+        search.afterEdit=function() G.offsets.merge=1; G.render() end
+        local matches,needle={},G.clean(action.match):lower()
+        for _,other in ipairs(G.names(r)) do
+            if other~=name and other:lower():find(needle,1,true) then
+                matches[#matches+1]=other
+            end
+        end
+        local offset=page("merge",#matches,4,760,319)
+        if #matches==0 then label(560,360,314,50,"No other matching players.",14,muted) end
+        for i=1,4 do
+            local other=matches[offset+i]
+            if other then
+                button(560,358+(i-1)*38,314,32,other,function()
+                    action.target=other
+                    G.render()
+                end,"active")
+            end
+        end
+        return
+    end
+    local _,earned,placed=G.balance(r,name)
+    label(560,285,314,27,earned.." earned   /   "..placed.." placed",14,lilac)
+    if target then
+        label(560,323,314,58,"Move all entry items, extra tickets and ticket placements to",14,white,"LEFT",true)
+        label(560,383,314,50,target,16,mint,"LEFT",true)
+        label(560,440,314,56,"Only the combined record will remain.",13,muted,"LEFT",true)
+    elseif placed>0 then
+        label(560,327,314,110,"This player still has entries. Clear their tickets and save before removing them.",15,white,"LEFT",true)
+        return
     else
-        label(377,497,296,28,"Locked   /   Tickets 1–" .. total,15,mint)
-        label(377,534,486,26,"* An entry recorded by the host on a player's behalf.",12,muted)
-        if G.host(r) then
-            button(675,497,196,34,"Draw winner",function() G.draw(r,G.index) end,"gold")
-        end
+        label(560,327,314,110,"Remove this player and all their entries and tickets from this raffle?",15,white,"LEFT",true)
     end
+    button(701,521,173,34,"Confirm",function()
+        if G.sub~=action or G.person~=name or G.board()~=r or not G.host(r) or not G.editable(r) or action.rev~=r.rev then
+            cancel()
+            return G.notice("Entries changed. Review the player again.")
+        end
+        local affected=G.form.donor and (G.form.donor==name or G.form.donor==target)
+        if affected and creditChanged(r) then return G.notice("Finish editing this entry before changing the player record.") end
+        local ok,err=G.combine(r,name,target)
+        if not ok then return G.notice(err) end
+        if affected then
+            G.form.player,G.form.donated,G.form.extra="","0","0"
+            G.form.donor,G.form.reduceFor,G.form.creditRev=nil,nil,nil
+        end
+        G.sub,G.person=nil,target
+        G.search.term,G.search.exact="",nil
+        G.offsets.allocations=1
+        G.changed(r,(target and "Records merged." or "Player removed.").." To undo, open More > History & undo.")
+    end,"red")
 end
 
 local function ledger(r)
     local names={}
     local needle=G.clean(G.search.term):lower()
-    for _,n in ipairs(G.names(r)) do if n:lower():find(needle,1,true) then names[#names+1]=n end end
+    local actor=G.actor(r)
+    local ownPage
+    local players=G.names(r)
+    for i,n in ipairs(players) do
+        if n==actor then ownPage=math.ceil(i/9) end
+        if (not G.search.exact or G.search.exact==n) and n:lower():find(needle,1,true) then names[#names+1]=n end
+    end
+    if not G.person or not r.people[G.person] or not G.person:lower():find(needle,1,true) then
+        G.person = needle=="" and ownPage and actor or names[1]
+        G.offsets.people = G.person==actor and needle=="" and ownPage or 1
+        G.offsets.allocations=1
+    end
+    local manage=G.host(r) and G.editable(r)
+    if G.sub and (not manage or G.sub.source~=G.person) then G.sub=nil end
     local offset=page("people",#names,9,405,192)
-    label(26,190,112,28,"Find donor",14,lilac)
-    local filter=field(143,187,173,"term","",60,false,G.search)
-    filter.afterEdit=function() G.offsets.people=1; G.offsets.allocations=1; G.person=nil; G.render() end
-    button(323,190,74,27,"Clear",function() G.search.term=""; G.person=nil; G.offsets.people=1;G.render() end)
-    local headings = { "PLAYER", "UNITS", "EXTRA", "EARNED", "USED", "LEFT" }
-    local cols = { {38,142}, {183,64}, {249,55}, {307,72}, {380,64}, {445,65} }
+    label(26,190,52,28,"Find",14,lilac)
+    local filter=field(81,187,152,"term","",60,false,G.search)
+    filter.afterEdit=function() G.search.exact=nil; G.offsets.people=1; G.offsets.allocations=1; G.person=nil; G.render() end
+    button(241,190,65,27,"Clear",function() G.search.term=""; G.search.exact=nil; G.person=nil; G.offsets.people=1;G.render() end)
+    button(313,190,84,27,"Find me",function()
+        if not ownPage then return G.checkLedger(actor) end
+        G.search.term,G.search.exact="",nil
+        G.person,G.offsets.people,G.offsets.allocations=actor,ownPage,1
+        G.render()
+    end,"active")
+    local headings = { "PLAYER", "EARNED", "PLACED", "LEFT" }
+    local cols = { {38,213}, {254,86}, {346,85}, {437,73} }
     for i,col in ipairs(cols) do
         label(col[1],226,col[2],21,headings[i],11,muted,i==1 and "LEFT" or "RIGHT")
     end
-    if not G.person or not r.people[G.person] or not G.person:lower():find(needle,1,true) then G.person = needle=="" and r.people[G.actor(r)] and G.actor(r) or names[1] end
     for i = 1,9 do
         local name = names[i+offset]
         if name then
             local y = 251+(i-1)*35
-            local person = r.people[name]
             local left,earned,usedCount = G.balance(r,name)
             rect(26,y,497,33,G.person==name and "363151" or panel)
-            local values = { G.short(name), person.donated, person.extra, earned, usedCount, left }
+            if G.person==name then rect(26,y,3,33,lilac,"BORDER") end
+            local values = { G.short(name), earned, usedCount, left }
             for j,col in ipairs(cols) do
-                label(col[1],y,col[2],33,values[j],13,j==6 and gold or white,j==1 and "LEFT" or "RIGHT")
+                label(col[1],y,col[2],33,values[j],13,j==4 and gold or j==1 and name==actor and mint or white,j==1 and "LEFT" or "RIGHT")
             end
             button(26,y,497,33,"",function()
-                G.person = name
+                G.person,G.sub = name,nil
                 G.offsets.allocations = 1
                 G.render()
             end,"hit")
         end
     end
-    if #names == 0 then label(34,299,480,30,needle~="" and "No match. Clear the search to see everyone." or "No donations recorded yet.",14,muted,"CENTER") end
+    local missing=G.search.exact==G.me and not r.people[G.me]
+    if #names == 0 then
+        label(34,299,480,30,missing and "You have no recorded entry yet." or needle~="" and "No match. Clear the search to see everyone." or "No entries recorded yet.",14,muted,"CENTER")
+    end
     rect(540,193,354,384,panel)
     if not G.person then
-        label(565,243,302,75,"The host can record donated items and extra tickets in Organize.",15,muted,"LEFT",true)
+        if G.host(r) and G.editable(r) then
+            label(565,243,302,75,"Record an entry or give a player extra tickets.",15,white,"LEFT",true)
+            button(565,345,302,36,"Record entries",function() tab("Organize") end,"gold")
+        elseif missing and G.accepting(r) then
+            local help=r.demo and "This practice raffle has no entry for you. Try Winter Cloth Drive to place tickets." or
+                "Already handed in materials? Ask "..G.short(r.host).." to check the entry for "..G.me.."."
+            label(565,243,302,100,help,15,white,"LEFT",true)
+            button(565,361,302,36,"How to earn",function() tab("Tickets") end,"active")
+        else
+            label(565,243,302,100,"Missing an entry? Ask the host to check the credit under your full character name.",15,white,"LEFT",true)
+            button(565,361,302,36,"Rules & rates",function() G.tool("Rules") end,"active")
+        end
         return
     end
+    if G.sub then return recordAction(r,G.sub) end
     local name = G.person
     local p = r.people[name]
     label(560,207,206,28,G.short(name),19)
     button(770,206,102,28,"Breakdown",function() G.tool("Breakdown") end,"active")
-    label(560,237,314,42,p.donated .. " " .. r.unit .. "  /  " .. (p.donated%r.rate) .. " carried toward the next ticket",13,muted,"LEFT",true)
+    -- List every material this player turned in, not only the first one.
+    local turned={}
+    if p.donated>0 then turned[#turned+1]=p.donated.." "..r.unit end
+    for i,m in ipairs(r.rules or {}) do
+        local n=(p.materials or {})[i] or 0
+        if n>0 then turned[#turned+1]=n.." "..m.unit end
+    end
+    label(560,237,314,21,#turned>0 and table.concat(turned,"  •  ") or "No materials recorded",13,white)
+    label(560,259,314,21,G.countLabel(p.extra,"bonus ticket").." from the host   •   Breakdown shows leftovers",13,muted)
     local items = {}
     for i in ipairs(r.bundles) do if p.bids[i] then items[#items+1] = i end end
-    local first = page("allocations",#items,6,760,284)
-    label(560,284,191,24,"BUNDLE ENTRIES",12,lilac)
+    local rows=manage and 4 or 6
+    local first = page("allocations",#items,rows,760,284)
+    label(560,284,191,24,"CONFIRMED ENTRIES",12,lilac)
     if #items == 0 then label(560,320,300,32,"No tickets placed yet.",13,muted) end
-    for j=1,6 do
+    for j=1,rows do
         local i = items[first+j]
         if i then
             local y = 314+(j-1)*26
             label(560,y,232,25,r.bundles[i].title,13)
             label(796,y,78,25,p.bids[i] .. (p.proxy[i] and " *" or ""),13,gold,"RIGHT")
-            button(555,y,322,25,"",function() G.proxy=G.host(r) and r.phase=="open" and name~=G.me and name or nil; showBundle(i) end,"hit")
+            button(555,y,322,25,"",function() G.proxy=nil; showBundle(i) end,"hit")
         end
     end
-    label(560,477,177,24,"* Entered by host",12,muted)
-    if G.host(r) and G.editable(r) then
-        if r.id=="demo" and r.phase=="open" then button(743,478,130,24,"Play as",function() G.guest=name; G.proxy=nil; showBundle(1) end) end
-        button(560,519,144,33,"Edit credit",function()
-            if creditChanged(r) then return G.notice("Save or clear the current donation in Organize first.") end
-            G.form.reduceFor=nil
-            G.form.donor,G.form.material,G.form.creditRev=name,0,p.creditRev or 0
-            G.form.player, G.form.donated, G.form.extra = G.short(name), tostring(p.donated), tostring(p.extra)
-            tab("Organize")
-        end)
-        if r.phase == "open" then
-            button(715,519,159,33,"Place entries",function()
+    if next(p.proxy or {}) then label(560,manage and 418 or 477,290,21,"* Entered by host",12,muted) end
+    if manage then
+        local function review(merge)
+            G.sub={source=name,merge=merge,rev=r.rev}
+            G.offsets.merge=1
+            G.notice("")
+            G.render()
+        end
+        button(560,444,153,33,"Add entry",function() donationFor(r,name,false) end,"active")
+        button(721,444,153,33,"Correct totals",function() donationFor(r,name,true) end)
+        if G.accepting(r) then
+            button(560,484,314,33,"Place tickets",function()
                 G.proxy = name ~= G.me and name or nil
-                showBundle(1)
+                tab("Tickets")
             end,"active")
         end
+        if #players>1 then
+            button(560,527,153,30,"Merge records",function() review(true) end,"quiet")
+        end
+        button(721,527,153,30,"Remove player",function() review(false) end,"quiet")
     end
 end
 
 local function resetBundle(i, b)
     local form = G.form
     form.totals,form.invalidField,form.bundleError,form.focusError = {},nil,nil,nil
-    form.savedTitle = nil
-    form.picking, form.itemID, form.quantity, G.confirm = b and #b.items>0, "", "1", nil
+    form.savedTitle,form.single = nil,nil
+    form.picking, form.itemID, form.quantity, G.confirm = b ~= nil, "", "1", nil
     G.offsets.editItems = 1
     form.editing = i
     form.prize = b and b.title or ""
-    form.category = b and b.category or 1
+    form.category = b and b.category or 4
     form.contents = b and b.contents or ""
     form.items = {}
     if b then
@@ -649,7 +1092,7 @@ local function bundleError(key,message)
 end
 
 -- Keep partially typed totals separate from both the saved bundle and the
--- "Add qty" input. Check every page before applying changes to the draft.
+-- "Quantity" input. Check every page before applying changes to the draft.
 local function applyTotals(form)
     for i,item in ipairs(form.items) do
         local key = "total:"..item.id
@@ -697,7 +1140,7 @@ local function addItem(id)
     form.quantity, form.itemID = "1",""
     form.invalidField,form.bundleError,form.focusError = nil,nil,nil
     G.offsets.editItems = math.ceil((position or #form.items)/rowsPerPage)
-    G.notice("Item added. Change the total beside its name, then save the bundle.")
+    G.notice("Item added. Change the total beside its name, then save the prize.")
     G.render()
     return true
 end
@@ -719,49 +1162,83 @@ local function dragItem()
     if addItem(item) then ClearCursor() end
 end
 
+-- A separate pool keeps the drop handler off recycled action buttons.
+local function prizeSlot(search)
+    local slot=take("prizeSlot",function()
+        local b=CreateFrame("Button",nil,content)
+        local empty=b:CreateTexture(nil,"BACKGROUND")
+        empty:SetAllPoints()
+        empty:SetTexture("Interface\\PaperDoll\\UI-Backpack-EmptySlot")
+        b.mark=b:CreateFontString(nil,"OVERLAY")
+        b.mark:SetAllPoints()
+        font(b.mark,30,gold,"CENTER")
+        b.mark:SetText("+")
+        b:SetHighlightTexture("Interface\\Buttons\\WHITE8X8")
+        b:GetHighlightTexture():SetVertexColor(1,.83,.48,.18)
+        b:SetScript("OnReceiveDrag",dragItem)
+        b:SetScript("OnEnter",function(self)
+            GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
+            GameTooltip:SetText("Add a prize item",rgb(gold))
+            GameTooltip:AddLine("Drop a bag item here or click to search your bags.",rgb(white))
+            GameTooltip:AddLine("Uses the quantity beside the slot. The item stays in your bags.",.65,.67,.78,true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave",function() GameTooltip:Hide() end)
+        return b
+    end)
+    rect(45,288,58,58,"95754c","BORDER")
+    rect(46,289,56,56,ink,"ARTWORK")
+    place(slot,47,290,54,54)
+    slot:SetScript("OnClick",function(_,mouse)
+        if mouse~="LeftButton" then return end
+        local kind=GetCursorInfo()
+        if kind=="item" then dragItem()
+        elseif not kind then search() end
+    end)
+end
+
+-- Items section of the single prize editor (left side).
 local function itemEditor(form)
-    label(478,208,235,25,"Bundle items",18)
-    button(736,206,135,30,"Close items",function()
-        if not finishItems(form) then return end
-        form.picking=nil
-        G.notice("Items ready. Save the bundle to keep your changes.")
-        G.render()
-    end,"active")
+    label(47,244,200,20,"ITEMS    "..#form.items.." / 12",12,lilac)
+    local function search()
+        if form.itemID~="" then return bundleError("itemID","Add this item or clear Item ID before searching.") end
+        G.tool("BagSearch")
+    end
+    prizeSlot(search)
     local itemError = form.invalidField and (form.invalidField=="itemID" or form.invalidField=="quantity" or form.invalidField:match("^total:"))
-    label(478,239,394,39,itemError and form.bundleError or "Drag onto Item ID or click it and Shift-click a bag item. Edit existing totals below.",13,itemError and coral or muted,"LEFT",true)
-    label(478,282,154,18,"Item ID",12,muted)
-    label(648,282,98,18,"Add qty",12,muted)
-    itemBox = field(478,304,157,"itemID","",7,true)
+    label(47,264,330,20,itemError and form.bundleError or "Drop a bag item on the slot, or use Search bags.",13,itemError and coral or muted)
+    label(114,290,76,16,"How many",12,muted)
+    label(194,290,92,16,"Item ID",12,muted)
+    quantityBox = field(114,308,72,"quantity","1",4,true)
+    itemBox = field(194,308,92,"itemID","",7,true)
     itemBox:SetScript("OnReceiveDrag",dragItem)
     itemBox:SetScript("OnMouseDown",function(_,mouse)
         if mouse=="LeftButton" then dragItem() end
     end)
-    quantityBox = field(648,304,92,"quantity","1",4,true)
-    button(753,304,118,32,"Add item",function() addItem(itemBox:GetText()) end,"active")
-    rect(478,347,393,1,border,"BORDER")
-    label(478,352,209,20,"IN BUNDLE    "..#form.items.." / 12",12,lilac)
-    label(692,352,134,20,"TOTAL",12,gold,"CENTER")
-    local first = page("editItems",#form.items,rowsPerPage,757,540)
+    button(294,307,96,32,"Add item",function() addItem(itemBox:GetText()) end,"active")
+    button(398,307,102,32,"Search bags",search,"active")
+    rect(47,356,453,1,border,"BORDER")
+    local first = page("editItems",#form.items,rowsPerPage,386,242)
     if #form.items==0 then
-        label(478,396,393,76,"No items yet. Add your first prize above.",14,muted,"CENTER",true)
+        label(47,380,453,52,"No items yet. Add one above, or describe the reward under Notes.",14,muted,"CENTER",true)
     end
     for i=1,rowsPerPage do
         local index = first+i
         local item = form.items[index]
         if item then
-            local y = 377+(i-1)*40
+            local y = 364+(i-1)*36
             local key = "total:"..item.id
-            itemRow(478,y+2,206,item,24,true)
-            local total = field(727,y,64,key,item.qty,4,true,form.totals)
+            itemRow(47,y+2,270,item,24,true)
+            local total = field(359,y,56,key,item.qty,4,true,form.totals)
             local function step(delta)
                 local n = (tonumber(total:GetText()) or 0)+delta
                 form.totals[key] = tostring(math.max(1,math.min(9999,n)))
                 if form.invalidField==key then form.invalidField,form.bundleError=nil,nil; G.notice("") end
                 G.render()
             end
-            button(692,y+1,29,30,"-",function() step(-1) end)
-            button(797,y+1,29,30,"+",function() step(1) end)
-            button(840,y+1,31,30,"X",function()
+            button(326,y+1,28,30,"-",function() step(-1) end)
+            button(420,y+1,28,30,"+",function() step(1) end)
+            button(456,y+1,30,30,"X",function()
                 form.totals[key] = nil
                 table.remove(form.items,index)
                 if form.invalidField==key then form.invalidField,form.bundleError=nil,nil; G.notice("") end
@@ -769,7 +1246,11 @@ local function itemEditor(form)
             end,"red")
         end
     end
-    label(478,538,272,26,"Type a total or use − and +.",12,muted)
+end
+
+local function pendingBundle(r)
+    local f = G.form
+    return prizeChanged(r) or (not f.editing and ((f.category or 4)~=4 or (f.quantity or "1")~="1"))
 end
 
 local function editor(r)
@@ -777,52 +1258,62 @@ local function editor(r)
     form.items = form.items or {}
     form.totals = form.totals or {}
     local index = form.editing
-    label(47,208,210,25,index and ("Edit bundle " .. index) or "New bundle",18)
-    if #r.bundles>0 then
-        button(263,205,152,29,"View bundles ("..#r.bundles..")",function() showBundle(G.index) end)
-    end
+    -- Legacy single-item drafts store the same stack in both fields.
+    if form.single then form.single,form.items=nil,{} end
+    label(47,204,400,28,index and ("Edit prize " .. index) or "New prize",20)
+    button(724,203,148,30,"< Prizes",function()
+        form.picking,G.confirm=nil,nil
+        if not pendingBundle(r) then resetBundle(nil) end
+        G.notice(pendingBundle(r) and "Prize not saved. Resume it from Prizes." or "")
+        G.render()
+    end)
+    rect(514,244,1,262,border,"BORDER")
+    -- Details section (right side). Everything here is optional for one item.
+    label(530,244,342,20,"DETAILS",12,lilac)
     local nameError = form.invalidField=="prize"
-    label(47,239,113,19,"Bundle name",13,white)
-    label(161,239,254,19,nameError and form.bundleError or "Required  •  e.g. Herbalist's kit",12,nameError and coral or gold,"RIGHT")
-    field(47,263,368,"prize","",45)
+    label(530,264,90,19,"Name",13,white)
+    label(620,264,252,19,nameError and form.bundleError or "Optional for one item",12,nameError and coral or gold,"RIGHT")
+    field(530,288,342,"prize","",45)
+    label(530,330,342,20,"Category",13,muted)
     for i,name in ipairs(G.types) do
-        local widths, positions = {62,99,119,70}, {47,115,220,345}
-        button(positions[i],306,widths[i],29,name,function() form.category=i; G.render() end,
+        local widths, positions = {58,92,106,66}, {530,594,692,804}
+        button(positions[i],352,widths[i],29,name,function() form.category=i; G.render() end,
             (form.category or 1)==i and "active" or nil)
     end
-    if form.picking then
-        label(47,347,368,32,index and "Edit totals, then click Save bundle." or "Add items, then click Add bundle.",14,lilac)
-    else
-        button(47,347,368,32,#form.items==0 and "Add items" or "Edit items ("..#form.items..")",function()
-            form.picking,form.savedTitle,G.confirm = true,nil,nil
-            G.notice("")
-            G.render()
-        end,"active")
-    end
+    label(530,396,342,20,"Notes or other rewards",13,white)
+    field(530,420,342,"contents","",220)
     local rewardError = form.invalidField=="contents"
-    if rewardError then
-        label(47,384,368,26,form.bundleError,13,coral)
-    elseif form.picking then
-        label(47,384,368,26,#form.items.." of 12 item slots used",13,muted)
-    elseif #form.items>0 then
-        local more = #form.items>1
-        itemRow(47,384,more and 276 or 368,form.items[1],22)
-        if more then label(325,384,90,26,"+"..(#form.items-1).." more",12,lilac,"RIGHT") end
-    else
-        label(47,384,368,26,"Add an item or describe the reward below.",13,muted)
-    end
-    label(47,415,368,20,"Prize notes or other rewards",13,muted)
-    field(47,439,368,"contents","",220)
-    button(47,485,180,35,index and "Save bundle" or "Add bundle",function()
+    if rewardError then label(530,458,342,40,form.bundleError,13,coral,"LEFT",true) end
+    rect(47,512,825,1,border,"BORDER")
+    label(450,528,422,30,"One winner gets every item and reward in this prize.",13,muted,"RIGHT")
+    button(47,524,180,35,"Save prize",function()
         local name = G.clean(form.prize)
-        if name=="" then return bundleError("prize","Enter a bundle name") end
-        if #name>45 then return bundleError("prize","Shorten the name") end
+        if #form.items==0 and form.itemID~="" and not addItem(form.itemID) then return end
         if not finishItems(form) then return end
+        if name=="" then
+            if #form.items==0 and G.clean(form.contents)=="" then return bundleError("itemID","Choose an item or describe a reward.") end
+            if #form.items~=1 then return bundleError("prize","Enter a prize name") end
+            local id=form.items[1].id
+            do
+                local base=G.clean(itemInfo(id))
+                if #base>45 then base="Item #"..id end
+                name=base
+                local used={}
+                for k,b in ipairs(r.bundles) do if k~=index then used[b.title:lower()]=true end end
+                local n=2
+                while used[name:lower()] do
+                    local suffix=" ("..n..")"
+                    name=(#base+#suffix<=45 and base or "Item #"..id)..suffix
+                    n=n+1
+                end
+            end
+        end
+        if #name>45 then return bundleError("prize","Shorten the name") end
         if #form.items==0 and G.clean(form.contents)=="" then
-            return bundleError("contents","Add an item or enter a reward below.")
+            return bundleError("contents","Add an item or enter a reward above.")
         end
         local slot=index or #r.bundles+1
-        if slot>24 then return G.notice("This raffle already has 24 bundles.") end
+        if slot>24 then return G.notice("This raffle already has 24 prizes.") end
         local ok,err = G.bundle(r,slot,name,form.category or 1,form.contents,form.items)
         if not ok then
             if #G.clean(form.contents)>220 then return bundleError("contents","Shorten the prize notes.") end
@@ -831,24 +1322,76 @@ local function editor(r)
         resetBundle(nil)
         form.savedTitle = name
         G.index,G.offsets.bundles = slot, math.ceil(slot/6)
-        G.changed(r,"Saved "..name..". Choose View bundles to review it.")
+        G.offsets.organize = math.ceil(slot/5)
+        G.changed(r,"Saved "..name..".")
     end,"gold")
-    button(235,485,80,35,"Cancel",function()
+    button(235,524,90,35,"Cancel",function()
         resetBundle(nil)
-        G.notice("Bundle edits cleared.")
+        G.notice("Prize edits cleared.")
         G.render()
     end)
     if index then
-        confirm("remove"..index,"Remove",322,485,93,function()
+        confirm("remove"..index,"Remove",333,524,93,function()
             table.remove(r.bundles,index)
             G.index, G.offsets.bundles = 1,1
             resetBundle(nil)
-            G.changed(r,"Removed bundle.")
-        end)
+            G.changed(r,"Removed prize.")
+        end,"quiet")
     end
-    local hint = index and "Save changes before opening entries." or "Each bundle gets its own draw."
-    if form.savedTitle then hint = "Saved  •  "..form.savedTitle end
-    label(47,530,368,34,hint,13,form.savedTitle and mint or muted,"LEFT",true)
+    itemEditor(form)
+end
+
+function G.startBundle(r)
+    if not G.host(r) or r.phase~="draft" or r.inherited or r.offer or r.awaiting then return end
+    if not G.form.editing and not pendingBundle(r) then
+        resetBundle(nil)
+
+    end
+    G.form.picking=true
+    tab("PrizeSetup")
+end
+
+local function prizeList(r)
+    -- One full-width list of the prizes. Adding opens the editor.
+    local form = G.form
+    local resume = form.editing or pendingBundle(r)
+    local count = #r.bundles
+    label(47,208,400,25,"Prizes ("..count.." / 24)",18)
+    if resume then
+        button(722,204,150,32,"Resume prize",function() G.startBundle(r) end,"gold")
+    else
+        button(722,204,150,32,"+ Add prize",count<24 and function() G.startBundle(r) end or nil,"gold")
+        if count>0 then button(510,204,200,32,"Reorder or duplicate",function() G.tool("Prizes") end) end
+    end
+    if count==0 then
+        label(47,286,826,36,"No prizes yet",19,white,"CENTER")
+        label(120,328,680,48,"Choose + Add prize. Each prize has one winner. Put several items in one prize to make a bundle.",14,muted,"CENTER",true)
+        return
+    end
+    local hint = resume and "Unfinished prize. Resume it to save or cancel before editing another."
+        or form.savedTitle and ("Saved  •  "..form.savedTitle)
+        or (count==24 and "All 24 prize slots are in use." or "One winner per prize. To give away two of something, duplicate it.")
+    label(47,239,660,22,hint,13,resume and gold or form.savedTitle and mint or muted)
+    local first = page("organize",count,5,760,455)
+    for i=1,5 do
+        local slot = first+i
+        local b = r.bundles[slot]
+        if b then
+            local y = 264+(i-1)*36
+            rect(47,y,826,1,border,"BORDER")
+            prizeIcon(49,y+6,24,b)
+            label(82,y+2,420,32,b.title,14)
+            local n = #b.items
+            label(510,y+2,190,32,n==0 and "Notes only" or n==1 and (b.items[1].qty>1 and (b.items[1].qty.." of one item") or "1 item") or n.." different items",12,muted,"RIGHT")
+            local function edit()
+                resetBundle(slot,b)
+                G.notice("")
+                G.render()
+            end
+            button(794,y+4,78,28,"Edit",not resume and edit or nil)
+        end
+    end
+    button(47,451,180,30,"Preview prizes",function() showBundle(G.index) end)
 end
 
 function G.discardDraft(r)
@@ -864,110 +1407,298 @@ function G.discardDraft(r)
     G.go(nil)
 end
 
-local function organizer(r)
-    if r.offer or r.awaiting then return G.transferPanel(r) end
-    rect(26,193,413,384,panel)
-    rect(456,193,438,384,panel)
-    if r.phase == "cancelled" then
-        label(48,220,360,90,"This raffle is closed. The ledger is available for review.",16,muted,"LEFT",true)
-        button(48,350,178,36,"New raffle",function() G.go(nil,"Create") end,"gold")
-        return
+local function entryStats(r)
+    local spent, available, donors = 0,0,0
+    for name in pairs(r.people) do
+        local left,_,usedCount = G.balance(r,name)
+        spent,available,donors = spent+usedCount,available+left,donors+1
     end
-    if r.phase == "locked" or r.phase == "done" then
-        label(50,225,367,33,r.phase=="done" and "Winners recorded" or "Ready for the draw",21,gold)
-        label(50,266,360,120,"Each ticket owns one number in the public ranges on the Bundles tab. Draw each populated bundle once. " .. (r.unique and "One win per player." or "Repeat wins allowed."),15,white,"LEFT",true)
-        label(50,390,360,84,r.id=="demo" and "Demo draws use local random numbers. No guild messages are sent." or "GuildDraw records your WoW system roll. Group up with observers who want to watch the original roll in chat.",14,muted,"LEFT",true)
-        button(50,497,245,37,"View bundles",function() tab("Bundles") end,"gold")
-        label(478,213,260,25,"Results",18)
-        local first = page("results",#r.bundles,8,755,211)
-        for i=1,8 do
-            local index = first+i
-            local b = r.bundles[index]
-            if b then
-                local y = 247+(i-1)*39
-                local winName = G.winner(r,index)
-                local _,count = G.entries(r,index)
-                label(478,y,194,37,b.title,13)
-                label(674,y,194,37,winName and G.short(winName) .. "  #" .. b.roll or (count==0 and "Skipped" or "Draw >"),13,winName and gold or muted,"RIGHT")
-                button(472,y,402,37,"",function() showBundle(index) end,"hit")
-            end
-        end
-        return
-    end
-    if r.phase == "draft" then
-        if r.inherited then label(48,240,356,101,"Transferred raffle. Prizes and rules are fixed to preserve existing entries. Open entries to resume.",15,white,"LEFT",true)
-        else editor(r) end
-        if G.form.picking then return itemEditor(G.form) end
-    else
-        local spent, available = 0,0
-        for name in pairs(r.people) do
-            local left,_,usedCount = G.balance(r,name)
-            spent,available = spent+usedCount,available+left
-        end
-        label(48,218,364,35,G.accepting(r) and "Entries are open" or "Entries paused",22,mint)
-        label(48,274,365,35,spent .. " placed    /    " .. available .. " left",19,gold)
-        label(48,320,363,118,"Everyone can check the ledger. To enter for a guildmate, choose their name in Ledger, then Place entries. Those entries get an asterisk.",15,white,"LEFT",true)
-        label(48,445,363,88,"Locking freezes credits and entries. Let everyone confirm their totals first. Draw each winner from Bundles.",14,muted,"LEFT",true)
-        if spent==0 and r.id~="demo" then
-            confirm("cancel","Cancel raffle",48,536,145,function()
-                local ok,err = G.cancel(r)
-                if ok then G.changed(r,"Empty raffle cancelled.") else G.notice(err) end
-            end)
-        end
-    end
-    G.donationPanel(r)
-    label(478,208,260,25,G.form.donor and "Edit credit" or "Record donations",18)
-    button(749,206,122,30,"Clear form",function()
-        G.form.reduceFor=nil
-        G.form.player,G.form.donated,G.form.extra,G.form.donor = "","0","0",nil
-        G.confirm = nil
-        G.render()
-        G.notice("Form cleared. Saved credits are unchanged.")
-    end)
-    label(478,293,392,22,G.regional and "Character  /  First name or first and last" or "Character  /  Name-Realm for another realm",13,muted)
-    field(478,320,393,"player","",72)
-    label(478,364,191,20,G.form.donor and "Total units" or "Units to add",13,muted)
-    label(684,364,183,20,G.form.donor and "Total extra tickets" or "Extra tickets to add",13,muted)
-    field(478,390,187,"donated","0",8,true)
-    field(684,390,187,"extra","0",6,true)
-    button(478,438,186,34,G.form.donor and "Set totals" or "Add donation",function() G.donateUI(r) end,"active")
-    button(685,438,186,34,"View ledger",function() tab("Ledger") end)
-    rect(478,489,394,1,border,"BORDER")
-    local draft = r.phase=="draft"
-    if draft then
-        confirm("discard","Discard draft",478,511,156,function()
-            G.discardDraft(r)
+    return spent,available,donors
+end
+
+-- Player table across the bottom of the single Entries panel.
+local function entryOverview(r)
+    local spent,available,donors=entryStats(r)
+    local names=G.names(r)
+    if G.sortUnused then
+        table.sort(names,function(a,b)
+            local x,y=G.balance(r,a),G.balance(r,b)
+            return x>y or (x==y and a<b)
         end)
-    elseif G.form.reduceFor and r.people[G.form.reduceFor] then
-        button(478,511,175,34,"Adjust entries",function()
-            if not G.accepting(r) then return G.notice("Resume bidding first in Tools > Review entries.") end
-            G.proxy=G.form.reduceFor~=G.me and G.form.reduceFor or nil
-            tab("Tickets")
-        end,"active")
-    else label(478,502,186,53,"Review before locking",13,muted,"LEFT",true) end
-    if not draft then
-        button(672,511,199,34,"Lock entries",function()
+    end
+    rect(47,350,825,1,border,"BORDER")
+    local first=page("quickPlayers",#names,3,758,354)
+    label(47,356,200,21,"PLAYER",12,lilac)
+    for i,key in ipairs({"EARNED","PLACED"}) do label(430+(i-1)*100,356,90,21,key,12,lilac,"RIGHT") end
+    -- Looks like the other headings; clicking sorts by unused tickets.
+    label(630,356,90,21,G.sortUnused and "LEFT v" or "LEFT",12,lilac,"RIGHT")
+    button(630,352,90,27,"",function()
+        G.sortUnused=not G.sortUnused; G.offsets.quickPlayers=1; G.render()
+    end,"hit")
+    for i=1,3 do
+        local name=names[first+i]
+        if name then
+            local y=380+(i-1)*34
+            local left,earned,used=G.balance(r,name)
+            rect(47,y,825,32,name==G.person and "393359" or surface,"BORDER")
+            if name==G.person then rect(47,y,3,32,lilac,"ARTWORK") end
+            label(56,y,360,32,G.short(name),13)
+            for j,n in ipairs({earned,used,left}) do label(430+(j-1)*100,y,90,32,n,14,j==3 and gold or white,"RIGHT") end
+            button(47,y,825,32,"",function()
+                G.search.term,G.search.exact="",nil
+                G.person,G.offsets.allocations=name,1
+                for j,n in ipairs(G.names(r)) do if n==name then G.offsets.people=math.ceil(j/9); break end end
+                tab("Ledger")
+            end,"hit")
+        end
+    end
+    if donors==0 then label(47,390,825,40,"No entries yet. Record the first player's items above. Tickets are calculated for you.",14,muted,"CENTER",true) end
+    return spent,available
+end
+
+function G.openEntriesButton(r,x,y,w)
+    confirm("draft","Start raffle",x,y,w,function()
+        if not G.guild() then return G.notice("Reconnect to your guild to continue.") end
+        if unfinished(r) then return G.render() end
+        local ok,err = G.activate(r)
+        if not ok then return G.notice(err) end
+        G.form,G.page,G.index,G.offsets,G.sub,G.aux = {},"Organize",1,{},nil,{}
+        G.db.forms[G.key(r)]=G.form
+        G.changed(r,"Entries open. Choose Announce for a guild chat invitation.")
+    end)
+end
+
+-- Keep phase changes separate from credit entry and outline their effect inline.
+local function hostActions(r,spent,unsavedCredit,available)
+    local draft = r.phase=="draft"
+    rect(26,501,868,76,panel)
+    local hint, color = "",muted
+    if draft then
+        local unsavedPrize = prizeChanged(r)
+        if G.confirm=="discard" then
+            hint,color="Discard this draft and all its prizes and credits?",coral
+        elseif G.form.rulesDraft then
+            hint,color="Save or reset your changes in Setup before starting.",gold
+        elseif unsavedPrize then
+            hint,color="Finish your edits in Prizes before starting.",gold
+        elseif unsavedCredit then
+            hint,color="Save or clear the entry form before starting.",gold
+        elseif #r.bundles==0 then
+            hint="Add at least one prize before starting the raffle."
+        elseif r.startAt and G.confirm~="draft" then
+            hint="Scheduled to open in "..math.max(0,math.ceil((r.startAt-GetServerTime())/60)).." min. Stay online or open now."
+        else
+            hint=G.confirm=="draft" and "Start now and share with the guild? Prizes and rates will be fixed." or "Starting shares prizes and rates with the guild. Check them first."
+        end
+        confirm("discard","Discard draft",47,522,147,function() G.discardDraft(r) end,"quiet")
+        if G.confirm=="discard" then
+            -- Keep the go-live action out of reach while a discard is pending.
+        elseif G.form.rulesDraft or #r.bundles==0 or unsavedPrize or unsavedCredit then
+            button(673,522,198,34,"Start raffle",nil)
+        else
+            G.openEntriesButton(r,673,522,198)
+        end
+    else
+        if spent==0 then
+            hint=r.paused and "No tickets placed. Resume entries to let players enter." or
+                "Announce the raffle, record items here, then let players place tickets."
+        elseif available==0 then
+            hint="All tickets placed. Close entries to review and lock them."
+        else
+            hint=G.countLabel(available,"unused ticket")..". Review entries before closing."
+        end
+        if unsavedCredit then hint,color="Save or clear the unfinished entry before locking.",gold end
+        if G.form.reduceFor and r.people[G.form.reduceFor] then
+            button(47,522,147,34,"Adjust entries",function()
+                if not G.accepting(r) and not G.canReduce(r,G.form.reduceFor) then return G.notice("Check the player record before correcting it.") end
+                G.proxy=G.form.reduceFor~=G.me and G.form.reduceFor or nil
+                tab("Tickets")
+            end,"active")
+            hint,color="Free tickets before reducing the player's credit.",gold
+        else
+            button(47,522,147,34,r.paused and "Resume" or "Pause",function() G.togglePause(r) end,"active")
+        end
+        button(673,522,198,34,"Close entries",spent>0 and not unsavedCredit and function()
             if unfinished(r) then return end
             G.tool("Review")
             G.confirm="lock"
             G.render()
-        end,"gold")
+        end or nil,"gold")
+    end
+    label(212,509,442,60,hint,14,color,"LEFT",true)
+end
+
+local function prizeSetup(r)
+    if G.form.picking then
+        rect(26,193,868,384,panel)
+        return editor(r)
+    end
+    rect(26,193,868,296,panel)
+    prizeList(r)
+    hostActions(r,nil,creditChanged(r))
+end
+
+-- Session-only state, never part of a saved draft or a published board.
+local picker
+local function memberField(r)
+    local f=G.form
+    local raw=f.player or ""
+    local edit=field(47,288,340,"player","",90)
+    if not picker or picker.form~=f or picker.raw~=raw or picker.guild~=G.guildID then
+        local hits,complete=G.guildSuggestions(raw)
+        picker={form=f,raw=raw,guild=G.guildID,hits=hits,complete=complete}
+        G.offsets.members=1
+    end
+    local state=picker
+    local hits=state.hits
+    local exact=G.identity(raw)
+    if not G.regional and not raw:find("-",1,true) and #hits>1 then exact=nil end
+    local verified=false
+    for _,name in ipairs(hits) do if name==exact then verified=true; break end end
+    edit.afterEdit=function()
+        picker=nil
+        f.reduceFor,f.targetPlaced=nil,nil
+        G.notice("")
+        G.render()
+    end
+    local function manual()
+        state.manual=true
+        edit:ClearFocus()
+        G.render()
+    end
+    local function choose(name)
+        if picker~=state or G.form~=f or G.board()~=r then return end
+        if G.guildMemberPresent(name) then
+            f.player=name
+            edit:ClearFocus()
+            picker=nil
+            G.notice("")
+            G.render()
+            return
+        end
+        picker=nil
+        G.notice("Guild roster changed. Check the name again.")
+        G.render()
+    end
+    local show=#hits>0 and not verified and not state.manual
+    local text=verified and "Character  /  Guild member" or show and "Character  /  Choose a guild member" or
+        G.clean(raw)=="" and "Character  /  Type to search your guild" or
+        state.manual and "Character  /  Manual entry" or
+        state.complete and "Character  /  No guild match" or "Character  /  Roster unavailable"
+    label(47,266,340,20,text,12,verified and mint or show and lilac or G.clean(raw)=="" and muted or gold)
+    if show then
+        edit.dismissNames=manual
+        edit.chooseName=function()
+            if #hits==1 and state.complete then return choose(hits[1]) end
+            G.notice("Select the full name from the list.")
+        end
+        local offset=page("members",#hits,3,400,330)
+        label(47,330,180,24,#hits..(#hits==1 and " match" or " matches"),13,lilac)
+        button(264,330,123,24,"Manual entry",manual,"quiet")
+        for j=1,3 do
+            local member=hits[offset+j]
+            if member then
+                button(47,360+(j-1)*35,340,32,member,function() choose(member) end,"active")
+            end
+        end
+        return true
+    end
+    return false,verified and exact
+end
+
+local function organizer(r)
+    if r.offer or r.awaiting then return G.transferPanel(r) end
+    if r.phase == "cancelled" then
+        rect(26,193,868,384,panel)
+        label(48,267,824,36,"Raffle closed",21,white,"CENTER")
+        label(48,318,824,55,"Entries are still available for review.",16,muted,"CENTER")
+        button(260,396,190,36,"View players",function() tab("Ledger") end)
+        button(470,396,190,36,"New raffle",function() G.go(nil,"Create") end,"gold")
         return
     end
-    confirm(r.phase,"Open entries",672,511,199,function()
-        if r.id ~= "demo" and not G.guild() then return G.notice("Reconnect to your guild to continue.") end
-        if unfinished(r) then return G.render() end
-        local ok,err = G.activate(r)
-        if not ok then return G.notice(err) end
-        G.form, G.page, G.index, G.offsets = {}, "Bundles", 1, {}
-        if r.id~="demo" then G.db.forms[G.key(r)]=G.form end
-        G.changed(r,draft and "Entries open. Guildmates can use /guilddraw to join." or "Entries locked. Select a bundle to draw.")
+    if r.phase=="locked" or r.phase=="done" then return G.results(r) end
+    local draft = r.phase=="draft"
+    rect(26,193,868,296,panel)
+    local spent,available,donors=entryStats(r)
+    -- Header: what's recorded so far and where to see more.
+    label(47,203,90,28,"Entries",18)
+    label(140,206,420,24,G.countLabel(donors,"player").."  •  "..spent.." placed  •  "..available.." left",13,gold)
+    if donors>0 then button(r.phase~="draft" and 612 or 744,203,128,28,"View players",function() tab("Ledger") end,"active") end
+    if r.phase~="draft" then button(748,203,124,28,"Review entries",function() G.tool("Review") end) end
+    -- Record or correct an entry.
+    label(47,240,160,22,G.form.donor and "Correct totals" or "Record an entry",14,lilac)
+    G.donationPanel(r)
+    button(806,287,66,32,"Clear",function()
+        G.form.reduceFor,G.form.targetPlaced=nil,nil
+        G.form.player,G.form.donated,G.form.extra,G.form.donor = "","0","0",nil
+        G.confirm = nil
+        G.render()
+        G.notice("Form cleared. Saved entries are unchanged.")
     end)
+    local unsavedCredit=creditChanged(r)
+    local picking,member=memberField(r)
+    if picking then
+        hostActions(r,spent,unsavedCredit,available)
+        return
+    end
+    local preview=label(47,324,825,22,"",12,mint)
+    local function updateCredit(changed)
+        if changed and G.form.reduceFor then
+            G.form.reduceFor,G.form.targetPlaced=nil,nil
+            G.render()
+            return
+        end
+        if creditChanged(r)~=unsavedCredit then G.render(); return end
+        local f=G.form
+        local resolved,name=G.resolveEntry(r,f.player,f.donor)
+        if not resolved then preview:SetText(G.clean(f.player)~="" and name or ""); return end
+        local p=r.people[name]
+        local i=f.material or 0
+        local m=i==0 and r or (r.rules or {})[i]
+        local old=p and (i==0 and p.donated or (p.materials or {})[i] or 0) or 0
+        local n,extra=G.number(f.donated,10000000),G.number(f.extra)
+        if not name or not n or not extra or not m then preview:SetText(""); return end
+        local qty=f.donor and n or old+n
+        local _,earned=G.balance(r,name)
+        local after=earned+math.floor(qty/m.rate)-math.floor(old/m.rate)+extra-(f.donor and p and p.extra or 0)
+        local link=name~=resolved and ("Link "..G.short(name).." • ") or ""
+        local spare=qty%m.rate>0 and ("  •  "..qty%m.rate.." left over toward the next ticket") or ""
+        if old==0 and earned==0 then
+            preview:SetText(link..G.countLabel(qty,"item").." = "..G.countLabel(after,"ticket")..spare)
+        else
+            preview:SetText(link.."Items "..old.." to "..qty.."  •  tickets "..earned.." to "..after..spare)
+        end
+    end
+    local function editedCredit() updateCredit(true) end
+    label(400,266,130,20,G.form.donor and "Total units" or "Quantity received",12,muted)
+    label(540,266,125,20,G.form.donor and "Total extra" or "Extra tickets",12,muted)
+    field(400,288,130,"donated","0",8,true).afterEdit=editedCredit
+    field(540,288,120,"extra","0",6,true).afterEdit=editedCredit
+    updateCredit()
+    button(670,287,128,32,G.form.donor and "Save correction" or "Add entry",function()
+        if member and not G.guildMemberPresent(member) then
+            picker=nil
+            G.render()
+            return G.notice("Guild match changed. Check the name before saving.")
+        end
+        G.donateUI(r)
+    end,"gold")
+    if draft and r.inherited then
+        label(47,390,825,40,"Transferred raffle. Prizes and rules are fixed to keep existing entries. Check them, then Start raffle to resume.",14,muted,"CENTER",true)
+    else
+        entryOverview(r)
+    end
+    hostActions(r,spent,unsavedCredit,available)
 end
 
 local function hideUnused()
     for kind,pool in pairs(pools) do
         for i=(used[kind] or 0)+1,#pool do
+            if pool[i]==itemBox then
+                itemBox:SetScript("OnReceiveDrag",nil)
+                itemBox:SetScript("OnMouseDown",nil)
+                itemBox=nil
+            end
             pool[i]:Hide()
         end
     end
@@ -976,16 +1707,18 @@ end
 local function drawPage()
     local r = G.board()
     if r then
+        if G.page=="PrizeSetup" and r.phase~="draft" then G.page="Organize" end
         boardHeader(r)
         if G.page=="Tools" or G.page=="Results" or G.page=="Tickets" then G.desk(r)
         elseif G.page=="Ledger" then ledger(r)
-        elseif G.page=="Organize" and G.host(r) then organizer(r)
+        elseif G.page=="PrizeSetup" and G.host(r) and r.phase=="draft" and not r.inherited and G.editable(r) then prizeSetup(r)
+        elseif (G.page=="Organize" or G.page=="PrizeSetup") and G.host(r) then organizer(r)
         else
             bundles(r)
             if r.phase=="draft" and not r.inherited and r.bundles[G.index] and not G.inspect then
                 button(745,533,124,30,"Edit",function()
-                    if prizeChanged(r) then return G.notice("Save or cancel the current bundle in Organize first.") end
-                    G.page = "Organize"
+                    if pendingBundle(r) then return G.notice("Resume your unfinished prize in Prizes and save or cancel it first.") end
+                    G.page = "PrizeSetup"
                     resetBundle(G.index,r.bundles[G.index])
                     G.notice("")
                     G.render()
@@ -995,20 +1728,80 @@ local function drawPage()
     elseif G.page=="Settings" or G.page=="Guide" then G.helpPage()
     elseif G.page=="Create" then create()
     else lobby() end
-    local hint = "Use /guilddraw to reopen    ·    Drag the header to move"
-    if r and r.id == "demo" then hint = "Practice only    /    No guild messages    ·    Organize to lock and draw"
-    elseif r and r.phase=="open" then hint = "Set the total per bundle. Save 0 to withdraw.    * Host-entered tickets"
-    elseif r and r.phase=="draft" then hint = "Draft    /    Only visible to you until you open entries" end
-    G.footer:SetText(G.message and G.message~="" and G.message or hint)
+    G.updateFooter(r)
+    G.feedback:SetText(G.message or "")
+end
+
+function G.updateFooter(r)
+    local hint = "Drag the header to move GuildDraw. Use /guilddraw to reopen it."
+    if r and G.host(r) and r.phase=="draft" then
+        hint="Private draft    /    1. Set ticket rates    2. Add prizes    3. Start raffle    4. Announce the raffle"
+    elseif r and G.sub=="Breakdown" then
+        hint="This breakdown shows the host’s confirmed totals for "..G.short(G.person).."."
+    elseif r and r.phase=="open" and (G.page=="Tickets" or G.page=="Bundles") then
+        hint=G.nextStep(r)
+    elseif r and G.host(r) and r.phase=="open" then
+        hint="Steps:   Announce    >    Record entries    >    Close entries    >    Draw winners (a Results tab appears)"
+    elseif r and G.host(r) and r.phase=="locked" then
+        hint="Host    /    Draw in Results. GuildDraw syncs results automatically. Guild chat announcements are manual."
+    elseif r and G.page=="Ledger" then
+        local starred=false
+        for _,p in pairs(r.people) do for _,flag in pairs(p.proxy or {}) do if flag then starred=true end end end
+        hint="Entries show confirmed totals from the host."..(starred and "    * Placed by the host" or "")
+    elseif r and r.phase=="locked" then hint="Entries are closed. Winners appear in Results as the host draws."
+    elseif r and r.phase=="done" then hint="Raffle complete. Results shows every winner and delivery." end
+    G.footer:SetText(hint)
+    G.footer:SetTextColor(rgb(hint:find("^Next:") and gold or muted))
+end
+
+-- One plain sentence telling a player what to do next on an open board.
+function G.nextStep(r)
+    if G.proxy then return "Placing for "..G.short(G.proxy).." • Choose Save tickets to apply edits.    * Placed by the host" end
+    if not G.accepting(r) then return "Paused • You can review confirmed tickets while placement is paused." end
+    if G.unverified[G.key(r)] then return "Next: refresh entries and check confirmed totals before saving again." end
+    if G.pending then return "Waiting for host confirmation. Only confirmed tickets count." end
+    local _,earned=G.balance(r,G.me)
+    if earned==0 then
+        if G.host(r) then return "Next: record your own entry in Entries to earn tickets." end
+        if r.demo then return "Practice only. No tickets for you in this raffle. Browse prizes or try Winter Cloth Drive." end
+        return "Next: "..G.handInText(r)..". If you already turned in items, check Entries."
+    end
+    local _,left,changes=G.plan(r,G.me)
+    if not left then return "Next: enter a whole number for each prize before saving." end
+    if left<0 then return "Next: remove "..G.countLabel(-left,"ticket").." before saving." end
+    if changes>0 then
+        local balance=left==0 and "All tickets allocated" or G.countLabel(left,"ticket").." to place"
+        return "Next: "..balance.." • Unsaved changes. Choose Save tickets to submit."
+    end
+    if left>0 and G.page=="Bundles" then return "Next: set tickets for this prize and choose Save tickets, or use My tickets to split "..G.countLabel(left,"ticket").."." end
+    local starred=""
+    for _,flag in pairs(r.people[G.me].proxy or {}) do if flag then starred="    * Placed for you by the host" end end
+    if left>0 then return "Next: place your "..G.countLabel(left,"ticket").." and choose Save tickets."..starred end
+    return "All your tickets are placed. You can move them until entries close."..starred
+end
+
+-- "3 players • 140 unused tickets" for the host's view of an open raffle.
+function G.hostSummary(r)
+    local players,unused=0,0
+    for name in pairs(r.people) do
+        players=players+1
+        unused=unused+(G.balance(r,name))
+    end
+    return G.countLabel(players,"player").."  •  "..G.countLabel(unused,"unused ticket")
 end
 
 local previousPage, previousBoard
 function G.render()
     if not win or not win:IsShown() then return end
+    local scale=win:GetScale()
+    local expanded=scale>=1.15
+    if expanded~=G.expanded and G.index and G.offsets then G.offsets.bundles=math.ceil(G.index/(expanded and 8 or 6)) end
+    G.expanded,G.compact=expanded,scale<.90
     used = {}
     -- Retire the old screen before a new form can fail. On same-screen
     -- updates keep active edit boxes visible to preserve keyboard focus.
     if previousPage ~= G.page or previousBoard ~= G.current then
+        picker=nil
         hideUnused()
         G.footer:SetText("")
         previousPage,previousBoard = G.page,G.current
@@ -1017,13 +1810,83 @@ function G.render()
     if not ok then used = {} end
     hideUnused()
     if not ok then
-        G.footer:SetText("GuildDraw  /  " .. tostring(err))
+        G.feedback:SetText("GuildDraw  /  " .. tostring(err))
         error(err,0)
     end
 end
 
 function G.visible()
     return win and win:IsShown()
+end
+
+-- The panels share a fixed coordinate system. Scale the entire window so
+-- text, item icons and click targets stay aligned at every size.
+local function fitScale(requested)
+    local limit=math.min((UIParent:GetWidth()-24)/W,(UIParent:GetHeight()-24)/H)
+    return math.max(.01,math.min(limit,math.max(.75,tonumber(requested) or 1)))
+end
+
+local function setupResize()
+    local grip=CreateFrame("Button","GuildDrawResizeGrip",win)
+    grip:SetSize(30,30)
+    grip:SetPoint("BOTTOMRIGHT")
+    grip:SetHighlightTexture("Interface\\Buttons\\WHITE8X8")
+    grip:GetHighlightTexture():SetVertexColor(1,1,1,.12)
+    for row=0,2 do
+        for col=0,2-row do
+            local dot=grip:CreateTexture(nil,"ARTWORK")
+            dot:SetSize(4,4)
+            dot:SetPoint("BOTTOMRIGHT",-5-col*6,5+row*6)
+            dot:SetColorTexture(rgb(lilac))
+        end
+    end
+    local function stop() grip:SetScript("OnUpdate",nil) end
+    grip:RegisterForDrag("LeftButton")
+    grip:RegisterForClicks("RightButtonUp")
+    grip:SetScript("OnDragStart",function()
+        GameTooltip:Hide()
+        local x,y=GetCursorPosition()
+        local scale=win:GetScale()
+        local parentScale=UIParent:GetEffectiveScale()
+        local left,top=win:GetLeft()*scale,win:GetTop()*scale
+        grip:SetScript("OnUpdate",function()
+            local cx,cy=GetCursorPosition()
+            local dx,dy=(cx-x)/W,(y-cy)/H
+            local delta=math.abs(dx)>math.abs(dy) and dx or dy
+            local size=fitScale(scale+delta/parentScale)
+            if size==win:GetScale() then return end
+            G.prefs.windowScale=size
+            win:SetScale(size)
+            if (size<.90)~=G.compact or (size>=1.15)~=G.expanded then G.render() end
+            win:ClearAllPoints()
+            win:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",left/size,top/size)
+        end)
+    end)
+    grip:SetScript("OnDragStop",stop)
+    grip:SetScript("OnHide",stop)
+    grip:SetScript("OnClick",function()
+        stop()
+        G.prefs.windowScale=nil
+        win:SetScale(fitScale(1))
+        G.render()
+        win:ClearAllPoints()
+        win:SetPoint("CENTER")
+    end)
+    grip:SetScript("OnEnter",function(self)
+        if self:GetScript("OnUpdate") then return end
+        GameTooltip:SetOwner(self,"ANCHOR_LEFT")
+        GameTooltip:SetText("Drag to resize",rgb(gold))
+        GameTooltip:AddLine("Right-click to reset size and center the window.",rgb(white))
+        GameTooltip:Show()
+    end)
+    grip:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    win:RegisterEvent("UI_SCALE_CHANGED")
+    win:RegisterEvent("DISPLAY_SIZE_CHANGED")
+    win:SetScript("OnEvent",function()
+        stop()
+        win:SetScale(fitScale(G.prefs.windowScale))
+        G.render()
+    end)
 end
 
 function G.show()
@@ -1054,28 +1917,35 @@ function G.show()
         title:SetPoint("LEFT",70,0)
         font(title,22,white)
         title:SetText("|cffffcc74Guild|rDraw")
+        local feedback = head:CreateFontString(nil,"OVERLAY")
+        feedback:SetPoint("LEFT",221,0)
+        feedback:SetSize(638,51)
+        font(feedback,14,gold,"RIGHT")
+        feedback:SetWordWrap(true)
+        G.feedback=feedback
         local close = CreateFrame("Button",nil,head,"UIPanelCloseButton")
         close:SetPoint("RIGHT",-13,0)
         close:SetScript("OnClick",function() win:Hide() end)
         local footer = win:CreateFontString(nil,"OVERLAY")
         footer:SetPoint("BOTTOMLEFT",26,9)
-        footer:SetSize(868,23)
+        footer:SetSize(858,23)
         font(footer,13,muted)
         G.footer = footer
         content = CreateFrame("Frame",nil,win)
         content:SetAllPoints(win)
         content:EnableMouse(false)
+        setupResize()
         if ChatFrameUtil and ChatFrameUtil.InsertLink then
             hooksecurefunc(ChatFrameUtil,"InsertLink",function(link)
                 if not itemBox or not itemBox:IsVisible() or not itemBox:HasFocus()
-                    or not G.form.picking or G.page~="Organize" or type(link)~="string" then return end
+                    or not G.form.picking or G.page~="PrizeSetup" or type(link)~="string" then return end
                 local id = linkID(link)
                 if id then addItem(id) end
             end)
         end
         table.insert(UISpecialFrames,"GuildDrawWindow")
     end
-    win:SetScale(math.min(1,(UIParent:GetWidth()-24)/W,(UIParent:GetHeight()-24)/H))
+    win:SetScale(fitScale(G.prefs.windowScale))
     win:Show()
 end
 
@@ -1131,10 +2001,10 @@ function G.setupMinimap(open)
         GameTooltip:SetOwner(self,"ANCHOR_LEFT")
         GameTooltip:SetText("GuildDraw",rgb(gold))
         local r = G.board()
-        if r and (r.id=="demo" or G.guild()) then
-            GameTooltip:AddLine((r.id=="demo" and "Practice  /  " or "")..r.title,rgb(white))
+        if r and G.guild() then
+            GameTooltip:AddLine(r.title,rgb(white))
             if r.phase=="open" then
-                local left,_,placed = G.balance(r,G.me)
+                local left,_,placed = G.balance(r,G.actor(r))
                 GameTooltip:AddLine(left.." tickets left  /  "..placed.." placed",rgb(mint))
             else GameTooltip:AddLine(G.phases[r.phase],rgb(mint)) end
         end
@@ -1147,11 +2017,10 @@ function G.setupMinimap(open)
     button:SetScript("OnClick",function(_,mouse)
         GameTooltip:Hide()
         if mouse=="RightButton" then
-            local r = G.board()
-            if G.page=="Create" or (r and unfinished(r)) then
+            if G.page=="Create" then
                 G.show()
                 G.render()
-                if G.page=="Create" then G.notice("Choose Raffles to leave this form.") end
+                G.notice("Choose Raffles to leave this form.")
                 return
             end
             open("list")
@@ -1163,6 +2032,6 @@ function G.setupMinimap(open)
     place()
 end
 
-G.ui={button=button,label=label,field=field,page=page,rect=rect,confirm=confirm,tab=tab,
+G.ui={rgb=rgb,styleButton=styleButton,odds=odds,prizeIcon=prizeIcon,button=button,label=label,field=field,page=page,rect=rect,confirm=confirm,tab=tab,
     showBundle=showBundle,prizeChanged=prizeChanged,creditChanged=creditChanged,
     itemInfo=itemInfo,addItem=addItem,resetBundle=resetBundle}

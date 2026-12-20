@@ -27,33 +27,95 @@ function G.guild()
     return id == G.guildID and name == G.guildName
 end
 
--- Read only the current guild's cached roster. Incomplete or restricted
--- member data must not turn a partial search into a unique match.
-local function rosterMatches(first)
-    local matches = {}
-    local id = C_Club.GetGuildClubId()
-    if C_Club.AreMembersReady and not C_Club.AreMembersReady(id) then return {} end
-    for _,member in ipairs(C_Club.GetClubMembers(id)) do
-        local info = C_Club.GetMemberInfo(id,member)
-        local raw = info and info.name
-        if (issecretvalue and issecretvalue(raw)) or not raw then return {} end
-        local name = G.identity(raw)
-        if not name then return {} end
-        if name:match("^(%S+) ")==first then matches[#matches+1]=name end
+-- Only inspect cached members. Never request a roster refresh while typing.
+-- Known records can be shown even when the roster is incomplete, but only
+-- a complete scan may resolve an unqualified first name automatically.
+local function readMembers()
+    local id=C_Club.GetGuildClubId()
+    local names,seen,complete={},{},true
+    local function add(raw)
+        if issecretvalue and issecretvalue(raw) then complete=false; return end
+        local name=G.identity(raw)
+        if not name then complete=false; return end
+        if not seen[name] then
+            names[#names+1]=name
+            seen[name]=true
+        end
+    end
+    if C_Club.GetClubMembers and C_Club.GetMemberInfo and
+        (not C_Club.AreMembersReady or C_Club.AreMembersReady(id)) then
+        for _,member in ipairs(C_Club.GetClubMembers(id) or {}) do
+            local info=C_Club.GetMemberInfo(id,member)
+            add(info and info.name)
+        end
+    end
+    if #names==0 and GetNumGuildMembers and GetGuildRosterInfo then
+        complete=false
+        for i=1,GetNumGuildMembers() do add(GetGuildRosterInfo(i)) end
+    end
+    return names,complete and #names>0
+end
+
+local function cachedMembers()
+    local name,id=guildIdentity()
+    if not id or id~=G.guildID or name~=G.guildName then return {},false end
+    local ok,names,complete=pcall(readMembers)
+    if not ok then return {},false end
+    return names,complete
+end
+
+function G.rosterMatches(first)
+    if not G.guild() then return {} end
+    local names,complete=cachedMembers()
+    local matches={}
+    if complete then
+        for _,name in ipairs(names) do
+            if name:match("^(%S+) ")==first then matches[#matches+1]=name end
+        end
     end
     return matches
 end
 
-function G.rosterMatches(first)
-    if not G.guild() or not C_Club.GetClubMembers or not C_Club.GetMemberInfo then return {} end
-    local ok,matches = pcall(rosterMatches,first)
-    return ok and matches or {}
+-- Fold accents for searching only. Keep the exact identity for credit and sync.
+local accents={}
+for letter,chars in pairs({a="ÀÁÂÃÄÅàáâãäå",e="ÈÉÊËèéêë",i="ÌÍÎÏìíîï",
+    o="ÒÓÔÕÖØòóôõöø",u="ÙÚÛÜùúûü",n="Ññ",c="Çç",y="Ýýÿ"}) do
+    for ch in chars:gmatch("\195[\128-\191]") do accents[ch]=letter end
+end
+local function searchKey(s)
+    return (s:gsub("[A-Z]",string.lower):gsub("\195[\128-\191]",accents))
+end
+
+function G.guildSuggestions(raw)
+    local query=searchKey(G.clean(raw))
+    local hits,keys={},{}
+    if query=="" then return hits end
+    local names,complete=cachedMembers()
+    for _,name in ipairs(names) do
+        local key=searchKey(name)
+        if key:sub(1,#query)==query or key:find(" "..query,1,true) then
+            keys[name]=key
+            hits[#hits+1]=name
+        end
+    end
+    table.sort(hits,function(a,b)
+        local x,y=keys[a],keys[b]
+        if x==y then return a<b end
+        return x<y
+    end)
+    return hits,complete
+end
+
+function G.guildMemberPresent(name)
+    local names=cachedMembers()
+    for _,member in ipairs(names) do if member==name then return true end end
+    return false
 end
 
 function G.guildUnavailable()
     if G.prefs and G.prefs.offline then return "Guild sync is off. Use Settings to reconnect." end
     if IsInGuild() then return "Waiting for WoW to identify your guild. Live sync is paused." end
-    return "Join a guild to use live raffles. The demo works offline."
+    return "Join a guild to use GuildDraw raffles."
 end
 
 function G.key(r)
@@ -72,6 +134,8 @@ function G.remember(r)
                     and not (copy and copy.phase=="draft") then
                     table.remove(db.order, i)
                     db.boards[old], G.seen[old] = nil, nil
+                    if db.hidden then db.hidden[old]=nil end
+                    if G.plans then G.plans[old]=nil end
                     G.observed[old],G.unverified[old]=nil,nil
                     break
                 end
@@ -88,31 +152,49 @@ function G.remember(r)
 end
 
 function G.board()
-    if G.current == "demo" then return G.demo end
     return G.db.boards[G.current]
 end
 
-function G.notice(text)
+function G.notice(text,ticketSaved)
     G.message = text
-    if G.footer then G.footer:SetText(text) end
+    G.ticketSaved = ticketSaved
+    if G.feedback then G.feedback:SetText(text) end
 end
 
 function G.go(key, page)
-    local leavingDemo = G.current == "demo"
+    -- Session-only plans stay local until the player explicitly submits.
+    local previous=G.board()
+    if previous and G.plans and G.accepting(previous) and not G.pending then
+        G.plans[G.current]={window=previous.window or 0,amounts=G.amounts}
+    end
+    G.returnPage,G.toolOrigin,G.compactList=nil,nil,nil
     G.current, G.page, G.index = key, page or "Bundles", 1
     G.inspect, G.person = nil,nil
     G.amounts, G.proxy, G.offsets, G.form, G.confirm = {}, nil, {}, {}, nil
-    G.guest,G.sub,G.search,G.aux,G.batchReview=nil,nil,{}, {},nil
+    G.sub,G.search,G.aux,G.batchReview=nil,{}, {},nil
     local board=G.board()
-    if board and board.id~="demo" and board.host==G.me and (board.phase=="open" or board.phase=="draft") then
+    local cached=board and G.plans and G.plans[key]
+    if cached and cached.window==(board.window or 0) and G.accepting(board) then
+        G.amounts=cached.amounts
+    end
+    if key and G.plans then G.plans[key]=nil end
+    if board and not page then
+        if board.host==G.me then G.page=board.phase=="draft" and not board.inherited and "PrizeSetup" or "Organize"
+        elseif board.phase=="done" then G.page="Results"
+        elseif G.accepting(board) and G.balance(board,G.me)>0 then G.page="Tickets" end
+    elseif not key and not page and G.listView then
+        G.search.raffles,G.offsets.boards=G.listView.search,G.listView.page
+        G.listView=nil
+    end
+    if board and board.host==G.me and (board.phase=="open" or board.phase=="draft") then
         G.db.forms=G.db.forms or {}
         G.db.forms[key]=G.db.forms[key] or {}
         G.form=G.db.forms[key]
     end
     G.notice("")
     G.render()
-    local list = not key and not page and not leavingDemo
-    local visiting = key ~= "demo" and G.board() and G.board().host ~= G.me
+    local list = not key and not page and not (previous and previous.demo)
+    local visiting = board and board.host ~= G.me and not board.demo
     if (list or visiting) and G.visible() and G.guild() then G.discover() end
 end
 
@@ -122,15 +204,15 @@ function G.changed(r, info)
         G.confirm = nil
         G.notice("The raffle changed. Review the new totals before confirming.")
     end
-    if r.id ~= "demo" and G.db.hosted==G.key(r) and (r.phase == "done" or r.phase == "cancelled") then
+    if G.db.hosted==G.key(r) and (r.phase == "done" or r.phase == "cancelled") then
         G.db.finalKey = G.key(r)
     end
-    if r.id ~= "demo" and r.phase ~= "draft" then
+    if r.phase ~= "draft" then
         G.publish(r)
         if G.db.forms and r.phase~="open" then G.db.forms[G.key(r)]=nil end
     end
     if info then G.notice(info) end
-    if G.current == G.key(r) or r.id == "demo" or not G.current then G.render() end
+    if G.current == G.key(r) or not G.current then G.render() end
 end
 
 function G.create(title, unit, rate)
@@ -154,13 +236,8 @@ function G.create(title, unit, rate)
     G.activeOnly=nil
     if not G.remember(r) then return end
     if not existing or existing.phase=="done" or existing.phase=="cancelled" then G.db.hosted=G.key(r) end
-    G.go(G.key(r), "Organize")
+    G.go(G.key(r), "PrizeSetup")
     return r
-end
-
-function G.demoStart()
-    G.demo = G.demoBoard()
-    G.go("demo")
 end
 
 local function changeGuild()
@@ -178,7 +255,9 @@ local function changeGuild()
         byID[id] = byID[id] or db
         db = byID[id]
     end
+    G.plans, G.current = {}, nil
     G.db, G.guildName, G.guildID = db, name, id
+    G.listView=nil
     G.resetNetwork()
     for _,r in pairs(db.boards) do
         for i,b in ipairs(r.bundles) do
@@ -186,7 +265,7 @@ local function changeGuild()
         end
     end
     G.seen, G.pending, G.rolling = {}, nil, nil
-    if G.current ~= "demo" then G.go(nil,"Bundles") end
+    G.go(nil,"Bundles")
     local hosted = G.db.boards[G.db.hosted]
     if hosted and hosted.phase=="locked" and hosted.pendingRoll then
         local i=hosted.pendingRoll
@@ -223,8 +302,10 @@ function G.applyRoll(r, index, value, manual)
     r.pendingRoll=nil
     r.bundles[index].manual=manual or nil
     local name = G.short(G.winner(r, index))
-    G.audit(r,(manual and "Manual" or (r.id=="demo" and "Practice" or "Draw")).." #"..index.." • "..name.." • ticket "..value)
-    if G.runningDraw then G.nextDraw=GetTime()+1.5 end
+    G.audit(r,(manual and "Manual" or "Draw").." #"..index.." • "..name.." • ticket "..value)
+    if G.runningDraw==r then
+        if r.phase=="done" then G.runningDraw=nil else G.nextDraw=GetTime()+1.5 end
+    end
     G.changed(r, name .. " won " .. r.bundles[index].title .. " with ticket #" .. value .. ".")
 end
 
@@ -233,7 +314,6 @@ function G.draw(r, index)
     if G.rolling or r.host ~= G.me or r.phase ~= "locked" or r.bundles[index].roll then return end
     local _, total = G.entries(r, index)
     if total == 0 then return G.notice("No entries in this bundle.") end
-    if r.id == "demo" then return G.applyRoll(r, index, math.random(1, total)) end
     if not G.guild() or G.db.boards[G.db.hosted] ~= r then return G.notice("Reconnect to your guild first.") end
     if not G.sharedLock[r] then return G.notice("Sharing the locked ledger. Try the draw again after sync.") end
     if total == 1 then return G.applyRoll(r, index, 1) end
@@ -290,14 +370,15 @@ local function command(input)
     changeGuild()
     G.show()
     if cmd=="settings" or cmd=="help" then G.go(nil,cmd=="settings" and "Settings" or "Guide")
-    elseif cmd=="practice" then G.practice()
-    elseif cmd == "demo" then G.demoStart()
     elseif cmd == "new" then G.go(nil, "Create")
     elseif cmd == "list" then G.go(nil)
+    elseif cmd == "demo" then G.addDemo(); G.go(nil,"Bundles")
+    elseif cmd == "demo clear" then
+        local n=G.clearDemo(); G.go(nil,"Bundles"); G.notice(n>0 and "Removed the practice raffles." or "No practice raffles to remove.")
     elseif not G.current and G.page ~= "Create" then G.go(nil)
     else
         G.render()
-        if G.current and G.current ~= "demo" and G.guild() then G.discover() end
+        if G.current and G.guild() and not (G.board() and G.board().demo) then G.discover() end
     end
 end
 

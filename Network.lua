@@ -15,12 +15,19 @@ local function itemsText(b)
     return table.concat(items,",")
 end
 
+-- Older clients round-trip every field exactly. Pin a readable hand-in
+-- instruction in one of the 16 shared log slots when the host sets a method.
+-- Actual audit records always start with a timestamp.
+local handInNotes={Mail="Hand-in by mail",Trade="Hand-in by trade",Either="Hand-in by mail or trade"}
 function G.pack(r)
     local lines = { table.concat({ r.id, r.rev, r.phase, r.title, r.unit, r.rate }, "^") }
     lines[#lines+1]=table.concat({"M",r.paused and 1 or 0,r.deadline or 0,r.unique and 1 or 0,r.round or 0,r.assistant or "",r.handoff or "",r.reminder or 0,r.startAt or 0,r.window or 0,r.offer or ""},"^")
     for _,rule in ipairs(r.rules or {}) do lines[#lines+1]="T^"..rule.unit.."^"..rule.rate end
     local history=r.history or {}
-    for i=math.max(1,#history-15),#history do lines[#lines+1]="L^"..history[i] end
+    local note=handInNotes[r.handIn]
+    if note then lines[#lines+1]="L^"..note end
+    local limit=note and 15 or 16
+    for i=math.max(1,#history-limit+1),#history do lines[#lines+1]="L^"..history[i] end
     for i, b in ipairs(r.bundles) do
         lines[#lines+1] = table.concat({ "B", b.title, b.category, b.contents, itemsText(b), b.roll or 0, b.roll and (b.order or i) or 0, b.attempt or 0, b.delivered and 1 or 0, b.manual and 1 or 0, b.deliveryRev or 0, b.received and 1 or 0 }, "^")
     end
@@ -114,6 +121,13 @@ local function parse(host, text)
             r.people[name].seq = assert(G.number(row[5], 99999999))
         end
     end
+    for method,note in pairs(handInNotes) do
+        if r.history[1]==note then
+            r.handIn=method
+            table.remove(r.history,1)
+            break
+        end
+    end
     if r.phase == "draft" then assert(G.advance(r)) end
     local total=0
     for n in pairs(r.people) do local _,earned=G.balance(r,n); total=total+earned end
@@ -141,7 +155,7 @@ local function consistent(old, current)
     if (old.window or 0)>current.window or (old.round or 0)>(current.round or 0) or old.unique~=current.unique or old.rev > current.rev or old.title ~= current.title or old.rate ~= current.rate
         or old.unit ~= current.unit or #old.bundles ~= #current.bundles then return false end
     if old.rev == current.rev then return G.pack(old) == G.pack(current) end
-    if #(old.rules or {})~=#current.rules then return false end
+    if old.handIn~=current.handIn or #(old.rules or {})~=#current.rules then return false end
     for i,rule in ipairs(old.rules or {}) do
         local other=current.rules[i]
         if rule.unit~=other.unit or rule.rate~=other.rate then return false end
@@ -192,7 +206,7 @@ end
 
 function G.publish(r)
     r=r or G.db.boards[G.db.hosted]
-    if not r or r.host~=G.me or r.id=="demo" or r.phase=="draft" then return end
+    if not r or r.host~=G.me or r.phase=="draft" then return end
     local key=G.key(r)
     for _,k in ipairs(G.outbox) do if k==key then return end end
     table.insert(G.outbox,key)
@@ -202,6 +216,7 @@ end
 function G.confirmDelivery(r,i)
     local b=r.bundles[i]
     if G.db.boards[G.key(r)]~=r or not b or not b.delivered or b.received or G.winner(r,i)~=G.me then return end
+    if r.demo then b.received=true; G.notice("Receipt confirmed (demo, nothing was sent)."); return G.render() end
     if send(table.concat({"D",r.host,r.id,i,b.deliveryRev or 0,b.roll},"^")) then
         G.notice("Receipt sent. Wait for the host to confirm it on the board.")
     else G.notice("Receipt could not be sent. Reconnect and try again.") end
@@ -209,11 +224,12 @@ end
 
 local receipt
 function G.submitPlan(r,plan)
+    if r.demo then return G.demoSave(r,plan) end
     if not G.guild() or G.db.boards[G.key(r)]~=r or not G.accepting(r) then return G.notice("Refresh the current guild board first.") end
     if G.pending then return G.notice("Waiting for the host to confirm your previous entry.") end
     if G.unverified[G.key(r)] then
         G.discover()
-        return G.notice("Waiting for a fresh ledger. Verify confirmed totals before trying again.")
+        return G.notice("Waiting for a fresh copy of the entries. Verify confirmed totals before trying again.")
     end
     local p=r.people[G.me]
     if not p then return G.notice("Ask the host to credit your tickets first.") end
@@ -242,9 +258,9 @@ function G.assist(r,name,units,extra)
 end
 
 receipt=function(r)
-    if not r.people[G.me] or r.phase~="open" then return end
+    if r.demo or not r.people[G.me] or r.phase~="open" then return end
     local pending=G.accepting(r) and G.pending and G.pending.window==(r.window or 0) and G.pending.key==G.key(r) and r.people[G.me].seq<=G.pending.seq
-    send(table.concat({"A",r.host,r.id,r.rev,G.version,pending and "pending" or "seen",r.window or 0,r.people[G.me].seq},"^"))
+    send(table.concat({"A",r.host,r.id,r.rev,G.protocol,pending and "pending" or "seen",r.window or 0,r.people[G.me].seq},"^"))
 end
 
 function G.isPending(r,name)
@@ -262,12 +278,12 @@ function G.pendingNames(r)
 end
 
 function G.checkSync(r)
-    if r.host~=G.me or r.id=="demo" or r.phase~="open" then return end
+    if r.host~=G.me or r.phase~="open" then return end
     if GetTime()<(G.nextProbe or 0) then return G.notice("Wait a few seconds before checking again.") end
     if send("K^"..r.id) then
         G.nextProbe=GetTime()+10
         for n in pairs(G.peers) do if not G.isPending(r,n) then G.peers[n]=nil end end
-        G.notice("Checking credited players with guild sync on. No receipt means unknown.")
+        G.notice("Checking which players have the latest board. No reply may just mean they're offline.")
         G.render()
     else G.notice("Sync unavailable. Reconnect and try again.") end
 end
@@ -315,7 +331,7 @@ local function receiveBoard(sender, packed)
     if G.current==key and old and old.rev~=board.rev then G.confirm=nil end
     if G.unverified[key] then
         G.unverified[key]=nil
-        if G.current==key then G.notice("Host replied. Check confirmed totals in Tickets before submitting again.") end
+        if G.current==key then G.notice("Host replied. Check confirmed totals in My tickets before submitting again.") end
     end
     if not G.remember(board) then return end
     G.resolveOffer(board)
@@ -336,12 +352,12 @@ local function receiveBoard(sender, packed)
             local same=true
             for i,n in ipairs(pending.plan) do if (p.bids[i] or 0)~=n then same=false end end
             if same then
-                G.notice("Entry confirmed by " .. G.short(sender) .. ".")
-            else G.notice("The host changed your entry. Check the ledger.") end
+                if G.current==key then G.notice("Entry confirmed by " .. G.short(sender) .. ".",true) end
+            else G.notice("The host changed your entry. Check Entries.") end
         elseif not p or not G.accepting(board) or board.window~=pending.window then
             G.pending = nil
             if G.current==key then G.amounts={} end
-            G.notice(board.phase=="open" and "Bid not confirmed. Review your confirmed totals in Tickets." or "Entries closed. Check the final ledger.")
+            G.notice(board.phase=="open" and "Placement not confirmed. Review your confirmed totals in My tickets." or "Entries closed. Check the final entries.")
         end
         if not G.pending and G.current and G.current ~= key then G.render() end
     end
@@ -415,7 +431,7 @@ function G.receive(tag, text, channel, sender)
     if text:match("^[AVC]%^") then
         local a=fields(text,"^")
         if not hosted or hosted.phase~="open" then return end
-        if a[1]=="A" and #a==8 and a[2]==G.me and a[3]==hosted.id and hosted.people[sender] and a[5]==G.version then
+        if a[1]=="A" and #a==8 and a[2]==G.me and a[3]==hosted.id and hosted.people[sender] and a[5]==G.protocol then
             local revision=G.number(a[4],hosted.rev)
             local window,seq=G.number(a[7],99999999),G.number(a[8],99999999)
             if revision and window==(hosted.window or 0) and seq==hosted.people[sender].seq
@@ -490,9 +506,9 @@ function G.networkTick()
         G.unverified[G.pending.key]=true
         G.pending = nil
         if board then receipt(board) end
-        G.notice("Entry unconfirmed. Refresh and check the ledger before trying again.")
+        G.notice("Entry unconfirmed. Refresh and check Entries before trying again.")
         G.render()
-        if G.current ~= "demo" then G.discover() end
+        G.discover()
     end
     if not (dirty or sending) or not G.db or not G.guild() then return end
     if dirty and not sending and now >= nextPublish then
@@ -516,11 +532,11 @@ function G.networkTick()
         if i == sending.count then
             if (sending.phase=="done" or sending.phase=="cancelled") and G.db.finalKey==G.key(sending.board) and sending.board.rev==sending.rev then
                 G.db.finalKey = nil
-                if G.page=="Create" then G.notice("Final ledger sent. You can create the next draft.") end
+                if G.page=="Create" then G.notice("Final entries sent. You can create the next draft.") end
             end
             if sending.phase=="locked" and sending.board.rev==sending.rev and sending.board.phase=="locked" and sending.generation==(sending.board.round or 0) and not G.sharedLock[sending.board] then
                 G.sharedLock[sending.board] = true
-                if G.board()==sending.board then G.notice("Locked ledger sent. Ready to draw.") end
+                if G.board()==sending.board then G.notice("Locked entries sent. Ready to draw.") end
             end
             sending = nil
         end
