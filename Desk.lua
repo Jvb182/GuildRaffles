@@ -931,7 +931,7 @@ local function creditMail(r,row)
     local ok,list=pcall(G.mailRows,r)
     if ok then
         for _,fresh in ipairs(list) do
-            if fresh.key==row.key and fresh.inbox==row.inbox and not fresh.done then
+            if G.sameMailRow(row,fresh) and not fresh.done then
                 local saved,err,name=G.creditMail(r,fresh,list)
                 if not saved then return G.notice(err) end
                 fresh.done=true
@@ -974,7 +974,7 @@ local function mail(r)
         if row then
             local y=348+(j-1)*43
             line(46,y,233,row.sender)
-            line(290,y,375,row.count.." "..row.unit..(row.stacks>1 and ("  ("..row.stacks.." stacks)") or ""),gold)
+            line(290,y,375,row.count.." "..row.unit..(#row.stacks>1 and ("  ("..#row.stacks.." stacks)") or ""),gold)
             if row.done then
                 line(686,y,177,"Credited",mint)
             else

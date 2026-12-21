@@ -1389,7 +1389,10 @@ local function inbox(m,letters)
     m.env.GetInboxNumItems=function() reads.n=reads.n+1; return #letters end
     m.env.GetInboxHeaderInfo=function(i)
         local l=letters[i]
-        return nil,nil,l.sender,"",0,l.cod or 0,l.days,#l.items>0 and #l.items or nil,false,l.returned or false
+        -- `at` is a fixed expiry, so the time left counts down like the client's.
+        -- `wobble` shifts it by part of a second, as rounding does between scans.
+        local days=l.days or (l.at-m.env.GetServerTime()+(l.wobble or 0))/86400
+        return nil,nil,l.sender,"",0,l.cod or 0,days,#l.items>0 and #l.items or nil,false,l.returned or false
     end
     m.env.GetInboxItem=function(i,j)
         local item=letters[i].items[j]
@@ -1418,7 +1421,7 @@ do
     assert(g.prefs.mail and reads.n==0)
     h.click("Scan")
     -- Three linen stacks in one letter are one row. Wool is not a raffle material.
-    assert(#g.aux.mail==1 and g.aux.mail[1].count==52 and g.aux.mail[1].stacks==3 and not next(r.people))
+    assert(#g.aux.mail==1 and g.aux.mail[1].count==52 and #g.aux.mail[1].stacks==3 and not next(r.people))
     assert(visibleText(h,"52 Linen Cloth  (3 stacks)"))
     h.click("Credit")
     table.remove(cloth,1) -- the letter changes before the click is confirmed
@@ -2195,6 +2198,56 @@ do
     h.click("Entries"); h.click("Mail"); h.click("Scan")
     assert(visibleText(h,"Credit") and not visibleText(h,"Credited"))
     print("PASS repeat letters credit without warnings, stale inbox protection and undo")
+end
+
+do
+    local h,g,r=draft()
+    h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
+    local now=h.env.GetServerTime()
+    local function stacks(n) local t={} for k=1,n do t[k]={"Linen Cloth",2589,20} end return t end
+    -- A big donation split over two letters three seconds apart: 12 stacks, then 3.
+    local first={sender="Anise Seed",at=now+86400*30,items=stacks(12)}
+    local second={sender="Anise Seed",at=now+86400*30+3,items=stacks(3)}
+    local letters={second,first}
+    inbox(h,letters)
+    h.click("Mail"); h.click("Scan")
+    -- Rounding moves the expiry by a second before the click is confirmed.
+    h.click("Credit"); second.wobble=0.6; h.click("Confirm")
+    check("A rounding second does not make the letter look changed",r.people["Anise Seed"].donated==60,"Linen = "..(r.people["Anise Seed"] and r.people["Anise Seed"].donated or 0))
+    h.AdvanceTime(90)
+    first.wobble=-0.7
+    h.click("Scan")
+    check("Minutes later the credited letter is still credited",g.aux.mail[1].done and not g.aux.mail[2].done,"Done = "..tostring(g.aux.mail[1].done).."/"..tostring(g.aux.mail[2].done))
+    -- The host takes 9 of the 12 stacks from the uncredited letter, then the
+    -- whole credited letter. 3 stacks remain, the same as the credited letter held.
+    table.remove(letters,1)
+    for _=1,9 do table.remove(first.items) end
+    h.click("Scan")
+    check("A neighbouring letter is not mistaken for a collected one",#g.aux.mail==1 and not g.aux.mail[1].done,"Done = "..tostring(g.aux.mail[1] and g.aux.mail[1].done))
+    decide(h,"Credit")
+    check("Both letters credited once",r.people["Anise Seed"].donated==120,"Linen = "..r.people["Anise Seed"].donated)
+    h.click("Scan")
+    check("The second letter now shows as credited",g.aux.mail[1].done,"Done = "..tostring(g.aux.mail[1].done))
+end
+do
+    local h,g,r=draft()
+    h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
+    local now=h.env.GetServerTime()
+    -- Two identical letters one second apart, both credited, then rescanned.
+    local letters={
+        {sender="Anise Seed",at=now+86400*30+1,items={{"Linen Cloth",2589,20}}},
+        {sender="Anise Seed",at=now+86400*30,items={{"Linen Cloth",2589,20}}},
+    }
+    inbox(h,letters)
+    h.click("Mail"); h.click("Scan"); decide(h,"Credit")
+    decide(h,"Credit")
+    letters[1].wobble,letters[2].wobble=0.6,-0.6
+    h.click("Scan")
+    check("Close identical letters both stay credited",g.aux.mail[1].done and g.aux.mail[2].done and r.people["Anise Seed"].donated==40,"Linen = "..r.people["Anise Seed"].donated)
+    -- A different letter with stacks the credited one never held is not hidden.
+    letters[3]={sender="Anise Seed",at=now+86400*30+2,items={{"Linen Cloth",2589,7}}}
+    h.click("Scan")
+    check("A letter with other stacks is listed for credit",not g.aux.mail[3].done,"Done = "..tostring(g.aux.mail[3].done))
 end
 
 do
