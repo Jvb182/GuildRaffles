@@ -1,8 +1,8 @@
 <img src="assets/GuildRaffles.png" width="112" alt="Purple gift with a gold raffle ticket">
 
-# Guild Raffles 0.4.0
+# Guild Raffles 0.4.1
 
-Host guild raffles, manage tickets, and draw winners in-game. Guild Raffles for WoW Forever is the new name for GuildDraw. Players on GuildDraw 0.3.0 or 0.3.1 and Guild Raffles 0.3.2 can still share boards with you. Update the host to 0.4.0 to run simultaneous raffles. Upgrade between events if anyone uses an older version.
+Host guild raffles, manage tickets, and draw winners in-game. Guild Raffles for WoW Forever is the new name for GuildDraw. Players on GuildDraw 0.3.0 or 0.3.1 and Guild Raffles 0.3.2 can still share boards with you. Hosts can run simultaneous raffles starting with 0.4.0. Update the host to 0.4.1 for letter-based mail credits. Upgrade between events if anyone uses an older version.
 
 ## Installation and upgrades
 
