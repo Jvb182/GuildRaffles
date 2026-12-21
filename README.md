@@ -1,8 +1,8 @@
 <img src="assets/GuildRaffles.png" width="112" alt="Purple gift with a gold raffle ticket">
 
-# Guild Raffles 0.4.0
+# Guild Raffles 0.4.1
 
-Host guild raffles, manage tickets, and draw winners in-game. Guild Raffles for WoW Forever is the new name for GuildDraw. Players on GuildDraw 0.3.0 or 0.3.1 and Guild Raffles 0.3.2 can still share boards with you. Update the host to 0.4.0 to run simultaneous raffles. Upgrade between events if anyone uses an older version.
+Host guild raffles, manage tickets, and draw winners in-game. Guild Raffles for WoW Forever is the new name for GuildDraw. Players on GuildDraw 0.3.0 or 0.3.1 and Guild Raffles 0.3.2 can still share boards with you. Hosts can run simultaneous raffles starting with 0.4.0. Update the host to 0.4.1 for letter-based mail credits. Upgrade between events if anyone uses an older version.
 
 ## Installation and upgrades
 
@@ -75,7 +75,9 @@ To fix duplicates, select the duplicate in **Entries → View players → Merge 
 
 **Remove player** deletes their credits from this raffle after all their entries have been withdrawn. **More → History & undo** lets the host undo the most recent credit change if no other change intervened.
 
-**Mail preview is optional.** Enable it in Settings, open your mailbox, then choose **Entries → Mail → Scan**. Review the sender, item and quantity, then confirm each credit. Guild Raffles reads attachment metadata for matching materials, skips COD and returned mail and rechecks before applying a credit. It never collects attachments, reads mail bodies, sends mail or automatically credits on receipt. The preview compares sender, item and stack size against prior imports. **Review** shows how many similar stacks are in view and how many were previously credited. An identical stack can be the original delivery or a new one. Check History and your own records before confirming **Add separate delivery**. Scan again if mail changes. Manual entries cannot be matched automatically.
+**Mail preview is optional.** Open your mailbox, then choose **Entries → Mail** (choose **Turn on mail preview** the first time) and **Scan**. Each row totals all stacks of one matching material in a letter. For a mixed letter, credit each material separately before taking the items. Choose **Credit**, then confirm. The addon checks attachment metadata again and skips COD and returned mail. It never collects attachments, reads mail bodies, sends mail or credits automatically.
+
+WoW mailbox positions can change. Guild Raffles compares sender, material, stacks and estimated expiry to recognize earlier credits. If **Review** appears, check History and your records, including manual credits. The letter may match an older per-stack import or resemble another delivery. Choose **Add separate delivery** only if the entire row is new. If some stacks have already been credited, add only the remaining quantity manually in Entries.
 
 ## Hosting, trust and recovery
 

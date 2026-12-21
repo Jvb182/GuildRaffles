@@ -1381,50 +1381,175 @@ do
     assert(re.G.page=="Guide")
     print("PASS character settings persistence and guide on startup")
 end
+-- A fake mailbox. Each letter: {sender, days (left), cod, returned, items={{name,id,count},...}}.
+local function inbox(m,letters)
+    local reads={n=0}
+    m.env.MailFrame={IsShown=function() return true end}
+    m.env.GetInboxNumItems=function() reads.n=reads.n+1; return #letters end
+    m.env.GetInboxHeaderInfo=function(i)
+        local l=letters[i]
+        -- `at` is a fixed expiry, so the time left counts down like the client's.
+        -- `wobble` shifts it by part of a second, as rounding does between scans.
+        local days=l.days or (l.at-m.env.GetServerTime()+(l.wobble or 0))/86400
+        return nil,nil,l.sender,"",0,l.cod or 0,days,#l.items>0 and #l.items or nil,false,l.returned or false
+    end
+    m.env.GetInboxItem=function(i,j)
+        local item=letters[i].items[j]
+        if item then return item[1],item[2],nil,item[3] end
+    end
+    return reads
+end
+do
+    local donor="Aster Moon"
+    local function setup()
+        local h=client("Willow Stone")
+        h.open("new"); h.click("Create draft")
+        local g=h.G
+        local r,letters=g.board(),{}
+        inbox(h,letters)
+        h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview")
+        local function letter(offset,n)
+            local items={}
+            for j=1,n do items[j]={"Linen Cloth",2589,20} end
+            letters[#letters+1]={sender=donor,at=h.env.GetServerTime()+86400+offset,items=items}
+        end
+        return h,g,r,letters,letter
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(1,1); letter(0,2)
+        h.click("Scan"); confirmAction(h,"Credit"); confirmAction(h,"Credit")
+        letters[1].wobble,letters[2].wobble=-0.6,-0.6
+        h.click("Scan")
+        assert(g.aux.mail[1].done and g.aux.mail[2].done and not visibleText(h,"Credit"))
+        assert(r.people[donor].donated==60)
+        print("PASS whole letter receipts survive rounding when one stack set is a subset")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(1,1); letter(0,1)
+        h.click("Scan"); confirmAction(h,"Credit")
+        table.remove(letters,1)
+        h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credit") and not visibleText(h,"Credited"))
+        assert(not g.creditMail(r,g.aux.mail[1],g.aux.mail))
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==40 and visibleText(h,"Credited"))
+        print("PASS one-second neighbours can be distinguished by review after collection")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,1); letter(0,1)
+        h.click("Scan"); confirmAction(h,"Credit")
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==40 and g.aux.mail[1].done and g.aux.mail[2].done)
+        local re=client("Willow Stone",h.env.GuildRafflesDB)
+        inbox(re,letters)
+        local rows=re.G.mailRows(re.G.db.boards[g.key(r)])
+        assert(rows[1].done and rows[2].done)
+        tool(h,"History & undo"); confirmAction(h,"Undo last credit")
+        assert(r.people[donor].donated==20)
+        h.click("Entries"); h.click("Mail"); h.click("Scan"); h.click("Review")
+        h.click("Add separate delivery"); table.remove(letters,1); h.click("Confirm")
+        assert(not g.aux.mail and r.people[donor].donated==20)
+        print("PASS same-expiry receipts survive reload, independent undo and stale review")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        for j=1,6 do letter(0,1) end
+        h.click("Scan"); h.click("Credit")
+        local n=0
+        for _,f in ipairs(h.frames) do
+            if f.caption and f:IsVisible() and f.caption:GetText()=="Confirm" then n=n+1 end
+        end
+        assert(n==1)
+        h.click(">")
+        assert(not visibleText(h,"Confirm") and not next(r.people))
+        print("PASS identical letter confirmation cannot move to another row or page")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,2)
+        assert(g.post(r,donor,20,0,nil,0,donor..":2589:20:1:review:2"))
+        h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credit"))
+        h.click("Review"); h.click("Add separate delivery")
+        table.remove(letters[1].items,1); h.click("Confirm")
+        assert(r.people[donor].donated==20 and not g.aux.mail)
+        h.click("Scan"); h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==40 and visibleText(h,"Credited"))
+        print("PASS legacy stack imports require fresh review and explicit separate credit")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,2)
+        h.click("Scan"); confirmAction(h,"Credit")
+        table.remove(letters,1)
+        h.AdvanceTime(6)
+        letter(0,2)
+        h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credited"))
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==80 and visibleText(h,"Credited"))
+        print("PASS replacement letter arriving after collection can be reviewed")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,1)
+        letters[1].days=29.9
+        h.click("Scan"); confirmAction(h,"Credit")
+        h.AdvanceTime(61); h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credit") and r.people[donor].donated==20)
+        print("PASS a cached daysLeft value does not expose a normal duplicate Credit")
+    end
+end
+
 do
     local h=client("Willow Stone")
     local g=h.G
     h.open("new")
     h.click("Create draft")
     local r=g.board()
-    local reads,stacks=0,{20,20,12}
-    h.env.MailFrame={IsShown=function() return true end}
-    h.env.GetInboxNumItems=function() reads=reads+1; return 3 end
-    h.env.GetInboxHeaderInfo=function(i) return nil,nil,"Aster Moon",nil,nil,i==2 and 4 or 0,nil,true,nil,i==3 end
-    h.env.GetInboxItem=function(_,j) if stacks[j] then return "Linen Cloth",2589,nil,stacks[j] end end
-    assert(#g.mailRows(r)==0 and reads==0)
+    local cloth={{"Linen Cloth",2589,20},{"Linen Cloth",2589,20},{"Linen Cloth",2589,12},{"Wool Cloth",2592,20}}
+    local letters={
+        {sender="Aster Moon",days=29.5,items=cloth},
+        {sender="Aster Moon",days=29.4,cod=4,items={{"Linen Cloth",2589,20}}},
+        {sender="Aster Moon",days=2.5,returned=true,items={{"Linen Cloth",2589,20}}},
+    }
+    local reads=inbox(h,letters)
+    assert(#g.mailRows(r)==0 and reads.n==0)
     h.click("Entries")
     h.click("Mail")
-    assert(not visibleText(h,"Scan"))
-    h.click("Settings")
-    h.click("Mail • Off")
-    assert(g.prefs.mail and reads==0)
-    g.go(g.key(r),"Organize")
-    h.click("Mail")
-    assert(reads==0)
+    assert(not visibleText(h,"Scan") and reads.n==0)
+    h.click("Turn on mail preview")
+    assert(g.prefs.mail and reads.n==0)
     h.click("Scan")
-    assert(#g.aux.mail==3 and not next(r.people))
+    -- Three linen stacks in one letter are one row. Wool is not a raffle material.
+    assert(#g.aux.mail==1 and g.aux.mail[1].count==52 and #g.aux.mail[1].stacks==3 and not next(r.people))
+    assert(visibleText(h,"52 Linen Cloth  (3 stacks)"))
     h.click("Credit")
-    stacks[1],stacks[2]=nil,nil
+    table.remove(cloth,1) -- the letter changes before the click is confirmed
     h.click("Confirm")
     assert(not next(r.people))
     h.click("Scan")
     confirmAction(h,"Credit")
-    assert(r.people["Aster Moon"].donated==12)
-    assert(not g.post(r,"Aster Moon",12,0,nil,0,g.aux.mail[1].key))
+    assert(r.people["Aster Moon"].donated==32)
+    assert(not g.post(r,"Aster Moon",32,0,nil,0,g.aux.mail[1].key))
     h.click("Scan")
-    assert(visibleText(h,"Review • 1 prior") and not visibleText(h,"Credit"))
-    h.click("Review • 1 prior")
-    h.click("< Mail")
-    assert(r.people["Aster Moon"].donated==12)
+    assert(visibleText(h,"Credited") and not visibleText(h,"Credit"))
+    -- Taking some of the stacks does not make the letter creditable again.
+    table.remove(cloth,1)
+    h.click("Scan")
+    assert(visibleText(h,"Credited") and not visibleText(h,"Credit"))
+    assert(r.people["Aster Moon"].donated==32)
     tool(h,"History & undo")
     confirmAction(h,"Undo last credit")
     assert(not next(r.people) and not next(r.imported))
     h.open("settings")
     h.click("Mail • On")
-    local old=reads
-    assert(#g.mailRows(r)==0 and reads==old)
-    print("PASS mail off by default, explicit scan, COD and return filters, stale preview, duplicate guard, undo and opt out")
+    local old=reads.n
+    assert(#g.mailRows(r)==0 and reads.n==old)
+    print("PASS mail off by default, one row per letter, COD and return filters, stale preview, credited letters, undo and opt out")
 end
 
 do
@@ -2031,15 +2156,20 @@ end
 do
     local h,g,r=draft()
     h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
-    local n=2
-    h.env.MailFrame={IsShown=function() return true end}
-    h.env.GetInboxNumItems=function() return n end
-    h.env.GetInboxHeaderInfo=function() return nil,nil,"Anise Seed",nil,nil,0,nil,true,nil,false end
-    h.env.GetInboxItem=function(_,i) if i==1 then return "Linen Cloth",2589,nil,20 end end
-    h.click("Mail"); h.click("Scan"); decide(h,"Credit")
-    n=1 -- remove the first, already credited message
+    -- Two identical letters sent seconds apart, as when a donation needs a second mail.
+    local letters={
+        {sender="Anise Seed",days=29.9,items={{"Linen Cloth",2589,20}}},
+        {sender="Anise Seed",days=29.9-3/86400,items={{"Linen Cloth",2589,20}}},
+    }
+    inbox(h,letters)
+    h.click("Mail"); h.click("Scan")
+    check("Identical letters are listed separately",#g.aux.mail==2,"Rows = "..#g.aux.mail)
+    decide(h,"Credit")
+    table.remove(letters,1) -- the host takes the first, already credited letter
     h.click("Scan")
-    check("An identical remaining stack should be eligible for review",not visibleText(h,"Credited"),"Remaining match marked Credited = "..tostring(visibleText(h,"Credited")))
+    check("The other identical letter can still be credited",visibleText(h,"Credit") and not visibleText(h,"Credited"),"Remaining letter marked Credited = "..tostring(visibleText(h,"Credited")))
+    decide(h,"Credit")
+    check("Both letters credited once each",r.people["Anise Seed"].donated==40,"Linen = "..r.people["Anise Seed"].donated)
 end
 do
     local h,g,r=draft()
@@ -2152,24 +2282,76 @@ do
     local h,g,r=draft()
     h.open("settings"); h.click("Mail • Off")
     g.go(g.key(r),"Organize")
-    local size=2
-    h.env.MailFrame={IsShown=function() return true end}
-    h.env.GetInboxNumItems=function() return size end
-    h.env.GetInboxHeaderInfo=function() return nil,nil,"Anise Seed",nil,nil,0,nil,true,nil,false end
-    h.env.GetInboxItem=function(_,slot) if slot==1 then return "Linen Cloth",2589,nil,20 end end
+    local letters={{sender="Anise Seed",days=29.9,items={{"Linen Cloth",2589,20}}}}
+    inbox(h,letters)
     h.click("Mail"); h.click("Scan"); decide(h,"Credit")
-    size=1; h.click("Scan")
-    h.click("Review • 1 prior"); h.click("Add separate delivery")
-    size=0; h.click("Confirm")
-    assert(r.people["Anise Seed"].donated==20 and not visibleText(h,"Credit"))
-    size=1; h.click("Scan"); h.click("Review • 1 prior")
-    decide(h,"Add separate delivery")
-    assert(r.people["Anise Seed"].donated==40 and visibleText(h,"Review • 2 prior"))
+    assert(r.people["Anise Seed"].donated==20 and visibleText(h,"Credited"))
+    -- A week later the same player mails the same stack again.
+    letters[1]={sender="Anise Seed",days=22.9,items={{"Linen Cloth",2589,20}}}
+    h.click("Scan")
+    assert(visibleText(h,"Credit") and not visibleText(h,"Credited"))
+    h.click("Credit")
+    letters[1]=nil
+    h.click("Confirm")
+    assert(r.people["Anise Seed"].donated==20)
+    letters[1]={sender="Anise Seed",days=22.9,items={{"Linen Cloth",2589,20}}}
+    h.click("Scan"); decide(h,"Credit")
+    assert(r.people["Anise Seed"].donated==40 and visibleText(h,"Credited"))
     tool(h,"History & undo"); decide(h,"Undo last credit")
     assert(r.people["Anise Seed"].donated==20)
     h.click("Entries"); h.click("Mail"); h.click("Scan")
-    assert(visibleText(h,"Review • 1 prior"))
-    print("PASS confirmed separate mail delivery, stale inbox protection and undo")
+    assert(visibleText(h,"Credit") and not visibleText(h,"Credited"))
+    print("PASS repeat letters credit without warnings, stale inbox protection and undo")
+end
+
+do
+    local h,g,r=draft()
+    h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
+    local now=h.env.GetServerTime()
+    local function stacks(n) local t={} for k=1,n do t[k]={"Linen Cloth",2589,20} end return t end
+    -- A big donation split over two letters three seconds apart: 12 stacks, then 3.
+    local first={sender="Anise Seed",at=now+86400*30,items=stacks(12)}
+    local second={sender="Anise Seed",at=now+86400*30+3,items=stacks(3)}
+    local letters={second,first}
+    inbox(h,letters)
+    h.click("Mail"); h.click("Scan")
+    -- Rounding moves the expiry by a second before the click is confirmed.
+    h.click("Credit"); second.wobble=0.6; h.click("Confirm")
+    check("A rounding second does not make the letter look changed",r.people["Anise Seed"].donated==60,"Linen = "..(r.people["Anise Seed"] and r.people["Anise Seed"].donated or 0))
+    h.AdvanceTime(90)
+    first.wobble=-0.7
+    h.click("Scan")
+    check("Minutes later the credited letter is still credited",g.aux.mail[1].done and not g.aux.mail[2].done,"Done = "..tostring(g.aux.mail[1].done).."/"..tostring(g.aux.mail[2].done))
+    -- The host takes 9 of the 12 stacks from the uncredited letter, then the
+    -- whole credited letter. 3 stacks remain, the same as the credited letter held.
+    table.remove(letters,1)
+    for _=1,9 do table.remove(first.items) end
+    h.click("Scan")
+    check("A neighbouring letter is not mistaken for a collected one",#g.aux.mail==1 and not g.aux.mail[1].done,"Done = "..tostring(g.aux.mail[1] and g.aux.mail[1].done))
+    decide(h,"Credit")
+    check("Both letters credited once",r.people["Anise Seed"].donated==120,"Linen = "..r.people["Anise Seed"].donated)
+    h.click("Scan")
+    check("The second letter now shows as credited",g.aux.mail[1].done,"Done = "..tostring(g.aux.mail[1].done))
+end
+do
+    local h,g,r=draft()
+    h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
+    local now=h.env.GetServerTime()
+    -- Two identical letters one second apart, both credited, then rescanned.
+    local letters={
+        {sender="Anise Seed",at=now+86400*30+1,items={{"Linen Cloth",2589,20}}},
+        {sender="Anise Seed",at=now+86400*30,items={{"Linen Cloth",2589,20}}},
+    }
+    inbox(h,letters)
+    h.click("Mail"); h.click("Scan"); decide(h,"Credit")
+    decide(h,"Credit")
+    letters[1].wobble,letters[2].wobble=0.6,-0.6
+    h.click("Scan")
+    check("Close identical letters both stay credited",g.aux.mail[1].done and g.aux.mail[2].done and r.people["Anise Seed"].donated==40,"Linen = "..r.people["Anise Seed"].donated)
+    -- A different letter with stacks the credited one never held is not hidden.
+    letters[3]={sender="Anise Seed",at=now+86400*30+2,items={{"Linen Cloth",2589,7}}}
+    h.click("Scan")
+    check("A letter with other stacks is listed for credit",not g.aux.mail[3].done,"Done = "..tostring(g.aux.mail[3].done))
 end
 
 do
