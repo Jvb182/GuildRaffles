@@ -518,18 +518,9 @@ end
 -- Read attachment metadata only while the mailbox is open. No collection,
 -- mail body access or outgoing mail. Matching item names must be exact.
 --
--- One row per letter and material: every matching stack in a letter is
--- credited together. A letter is identified by its sender and the moment it
--- expires, which is fixed when it is sent. That moment is worked out from
--- the time left, so it can wobble by a second between scans.
---
--- A credited letter stays credited while it holds no stack it did not hold
--- when credited, so taking some stacks does not make it creditable again.
--- Other letters from the same sender that were in the mailbox at the time
--- are remembered with their stacks, so a second letter sent seconds later is
--- not mistaken for the first once the first is collected. When two letters
--- cannot be told apart, the letter is shown as credited: a missed credit is
--- reported by the player, a double credit is never noticed.
+-- Expiry is an estimate, not a unique letter ID. Keep a distinct import
+-- receipt for each credit, including identical letters in the same second.
+-- Never silently decide a missing neighbour or an old per-stack credit.
 local MAIL_SLACK=10 -- seconds a credited letter's expiry may move between scans
 local MAIL_JITTER=2 -- seconds of rounding when telling two close letters apart
 local function mailToken(sender,rule,expires,count)
@@ -547,29 +538,109 @@ local function within(stacks,held)
     return true
 end
 local function creditedMails(r)
-    local list={}
+    local list,legacy={},{}
     for token,value in pairs(r.imported or {}) do
-        local sender,rule,expires,count=token:match("^mail:(.+):(%d+):(%d+):(%d+)$")
+        local base=token:gsub(":copy:%d+$","")
+        local sender,rule,expires,count=base:match("^mail:(.+):(%d+):(%d+):(%d+)$")
         if sender then
             local key=sender..":"..rule
             local info=type(value)=="table" and value or {}
             list[key]=list[key] or {}
-            table.insert(list[key],{expires=tonumber(expires),count=tonumber(count),
-                stacks=info.stacks,near=info.near or {}})
+            table.insert(list[key],{token=token,expires=tonumber(expires),count=tonumber(count),
+                stacks=info.stacks,near=info.near or {},seconds=info.seconds})
+        else
+            -- Old imports: sender:itemID:stackSize:ordinal[:review:n].
+            local group=token:match("^(.-:%d+:%d+):%d+")
+            if group then legacy[group]=true end
         end
     end
-    return list
+    return list,legacy
 end
--- Could this visible letter be the credited letter `c`? Returns the gap in seconds.
-local function sameLetter(row,c)
+
+local function candidate(row,c)
+    if row.count>c.count or not within(row.stacks,c.stacks) then return end
     local offset=row.expires-c.expires
     local gap=math.abs(offset)
-    if gap>MAIL_SLACK or row.count>c.count or not within(row.stacks,c.stacks) then return end
-    for _,n in ipairs(c.near) do
-        -- Clearly nearer a letter that sat beside it, and could be that letter.
-        if math.abs(offset-n.offset)+MAIL_JITTER<gap and within(row.stacks,n.stacks) then return end
+    if gap>MAIL_SLACK then
+        if row.seconds==c.seconds then row.review="Time left has not changed since a similar credit." end
+        return
     end
-    return gap
+    local similar=0
+    for _,n in ipairs(c.near) do
+        if within(row.stacks,n.stacks) then
+            local distance=math.abs(offset-n.offset)
+            if distance+MAIL_JITTER<gap then return end
+            if distance<=gap+MAIL_JITTER then similar=similar+1 end
+        end
+    end
+    return {credit=c,gap=gap,similar=similar,extra=c.count-row.count}
+end
+
+-- Prefer whole-stack matches. If a partial letter would consume the only
+-- possible receipt for another row, move it to an alternative receipt.
+local function assign(row,seen)
+    for _,edge in ipairs(row.matches) do
+        local c=edge.credit
+        if not seen[c] then
+            seen[c]=true
+            if not c.row or assign(c.row,seen) then
+                c.row,row.match=row,edge
+                return true
+            end
+        end
+    end
+end
+
+function G.matchMail(r,results)
+    local credited,legacy=creditedMails(r)
+    for _,row in ipairs(results) do
+        row.done,row.review,row.match,row.matches=nil,nil,nil,{}
+        for _,n in ipairs(row.stacks) do
+            if legacy[row.sender..":"..row.id..":"..n] then
+                row.review="A stack matches a credit from an older version."
+            end
+        end
+        for _,c in ipairs(credited[row.sender..":"..row.rule] or {}) do
+            local edge=candidate(row,c)
+            if edge then table.insert(row.matches,edge) end
+        end
+        table.sort(row.matches,function(a,b)
+            if a.extra~=b.extra then return a.extra<b.extra end
+            if a.gap~=b.gap then return a.gap<b.gap end
+            return a.credit.token<b.credit.token
+        end)
+    end
+    -- Give the closest exact rows first choice without changing display order.
+    local order={}
+    for _,row in ipairs(results) do if #row.matches>0 then table.insert(order,row) end end
+    table.sort(order,function(a,b)
+        local x,y=a.matches[1],b.matches[1]
+        if x.extra~=y.extra then return x.extra<y.extra end
+        if x.gap~=y.gap then return x.gap<y.gap end
+        return a.inbox<b.inbox
+    end)
+    for _,row in ipairs(order) do assign(row,{}) end
+    for _,row in ipairs(order) do
+        local edge=row.match or row.matches[1]
+        if row.match then
+            local visible=0
+            for _,other in ipairs(results) do
+                if other.sender==row.sender and other.rule==row.rule and
+                    math.abs(other.expires-row.expires)<=2*MAIL_SLACK and within(row.stacks,other.stacks) then
+                    visible=visible+1
+                end
+            end
+            if edge.gap>MAIL_JITTER then
+                -- The first letter may have been collected before the next one arrived.
+                row.review="The expiry differs from a similar credit. Check whether this is a new letter."
+            elseif edge.similar>=math.max(visible,#row.matches) then
+                row.review="A similar letter is no longer visible. This may be the credited one."
+            else row.done,row.review=true,nil end
+        elseif edge.gap==0 or edge.credit.row.match.gap~=0 or edge.similar==0 then
+            row.review="Another credit could match this letter."
+        end
+    end
+    for _,row in ipairs(results) do row.matches,row.match=nil,nil end
 end
 
 function G.mailRows(r)
@@ -592,7 +663,7 @@ function G.mailRows(r)
                     if rule then
                         local row=byRule[rule]
                         if not row then
-                            row={sender=sender,id=id,unit=name,count=0,stacks={},rule=rule,inbox=i,expires=expires}
+                            row={sender=sender,id=id,unit=name,count=0,stacks={},rule=rule,inbox=i,expires=expires,seconds=expires-now}
                             byRule[rule]=row
                             order[#order+1]=row
                         end
@@ -608,37 +679,30 @@ function G.mailRows(r)
             end
         end
     end
-    -- Pair credited letters with visible letters, closest first, each used once.
-    local credited,pairs_=creditedMails(r),{}
-    for _,row in ipairs(results) do
-        for _,c in ipairs(credited[row.sender..":"..row.rule] or {}) do
-            local gap=sameLetter(row,c)
-            if gap then pairs_[#pairs_+1]={row=row,c=c,gap=gap} end
-        end
-    end
-    table.sort(pairs_,function(x,y)
-        if x.gap~=y.gap then return x.gap<y.gap end
-        return x.row.inbox<y.row.inbox
-    end)
-    for _,p in ipairs(pairs_) do
-        if not p.row.done and not p.c.used then p.row.done,p.c.used=true,true end
-    end
-    return results,"Exact item names only. Each row is one letter."
+    G.matchMail(r,results)
+    return results,"Exact item names only. Each row covers one material in one letter."
 end
 
 -- The same letter in a fresh scan: same place, sender, material and contents.
 -- Its expiry may have moved by a rounding second.
 function G.sameMailRow(a,b)
     if a.inbox~=b.inbox or a.sender~=b.sender or a.rule~=b.rule or a.count~=b.count
-        or #a.stacks~=#b.stacks or math.abs(a.expires-b.expires)>MAIL_JITTER then return false end
+        or a.id~=b.id or a.done~=b.done or a.review~=b.review or #a.stacks~=#b.stacks
+        or (math.abs(a.expires-b.expires)>MAIL_JITTER and a.seconds~=b.seconds) then return false end
     for i,n in ipairs(a.stacks) do if b.stacks[i]~=n then return false end end
     return true
 end
 
 -- Credit one scanned letter from a fresh scan. Remember its stacks and the
 -- letters from the same sender beside it, for later scans.
-function G.creditMail(r,row,list)
-    local ok,err,name=G.post(r,row.sender,row.count,0,nil,row.rule,row.key)
+function G.creditMail(r,row,list,reviewed)
+    if row.done or (row.review and not reviewed) then return nil,"Review this letter first." end
+    local token,n=row.key,1
+    while r.imported and r.imported[token] do
+        n=n+1
+        token=row.key..":copy:"..n
+    end
+    local ok,err,name=G.post(r,row.sender,row.count,0,nil,row.rule,token)
     if not ok then return nil,err end
     local near={}
     for _,other in ipairs(list) do
@@ -647,7 +711,8 @@ function G.creditMail(r,row,list)
             near[#near+1]={offset=other.expires-row.expires,stacks=other.stacks}
         end
     end
-    r.imported[row.key]={stacks=row.stacks,near=near}
+    r.imported[token]={stacks=row.stacks,near=near,seconds=row.seconds}
+    G.matchMail(r,list)
     return true,nil,name
 end
 

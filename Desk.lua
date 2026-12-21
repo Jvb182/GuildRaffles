@@ -926,23 +926,28 @@ local function report(r)
 end
 
 
-local function creditMail(r,row)
-    -- Rescan first: the letter must still be there with the same contents.
+local function creditMail(r,index,reviewed)
+    -- Recheck the full preview: removing a neighbouring identical letter
+    -- can change which credit applies even if the selected row looks the same.
+    local previous=G.aux.mail
     local ok,list=pcall(G.mailRows,r)
-    if ok then
-        for _,fresh in ipairs(list) do
-            if G.sameMailRow(row,fresh) and not fresh.done then
-                local saved,err,name=G.creditMail(r,fresh,list)
-                if not saved then return G.notice(err) end
-                fresh.done=true
-                G.aux.mail=list
-                return G.changed(r,"Credited "..row.count.." "..row.unit.." to "..name..". You can take the items now.")
-            end
+    local valid=ok and previous and #list==#previous
+    if valid then
+        for i,row in ipairs(list) do
+            if not G.sameMailRow(previous[i],row) then valid=false; break end
         end
     end
-    G.aux.mail=nil
-    G.render()
-    G.notice("Mail changed or unavailable. Scan again before crediting.")
+    G.aux.reviewMail=nil
+    if not valid or not list[index] then
+        G.aux.mail=nil
+        G.render()
+        return G.notice("Mail changed or unavailable. Scan again before crediting.")
+    end
+    local row=list[index]
+    local saved,err,name=G.creditMail(r,row,list,reviewed)
+    if not saved then return G.notice(err) end
+    G.aux.mail=list
+    G.changed(r,"Credited "..row.count.." "..row.unit.." to "..name..". Check all materials before taking items.")
 end
 
 local function mail(r)
@@ -957,6 +962,17 @@ local function mail(r)
             G.render()
         end,"active")
     end
+    if a.reviewMail then
+        local index=a.reviewMail
+        local row=a.mail[index]
+        line(46,251,610,"Check a possible duplicate",gold)
+        line(46,297,783,row.sender.."   /   "..row.count.." "..row.unit.."   /   Mail "..row.inbox)
+        note(46,344,789,111,row.review.." Check History before adding all "..row.count.." items. If only some are new, record those manually in Entries.")
+        btn(46,493,175,"< Mail",function() a.reviewMail=nil; G.confirm=nil; G.render() end)
+        btn(237,493,178,"View history",function() G.tool("History") end)
+        confirm("separate"..index,"Add separate delivery",435,493,273,function() creditMail(r,index,true) end)
+        return
+    end
     local function scan()
         local ok,rows,msg=pcall(G.mailRows,r)
         a.mail=ok and rows or {}
@@ -966,19 +982,22 @@ local function mail(r)
         return a.mail
     end
     btn(46,247,130,"Scan",scan,"active")
-    line(189,249,370,a.mail and G.countLabel(#a.mail,"matching letter") or "Open the mailbox, then scan.")
+    line(189,249,370,a.mail and G.countLabel(#a.mail,"material row") or "Open the mailbox, then scan.")
     local offset=page("attachments",#(a.mail or {}),5,570,250)
-    note(46,286,817,55,"One row per letter, all matching stacks added together. Credited letters stay marked until you take the items. This credits tickets only and leaves mail untouched.")
+    note(46,286,817,55,"Each row adds up one material in one letter. Review uncertain matches before adding credits. Items stay in the mailbox.")
     for j=1,5 do
-        local row=a.mail and a.mail[offset+j]
+        local index=offset+j
+        local row=a.mail and a.mail[index]
         if row then
             local y=348+(j-1)*43
             line(46,y,233,row.sender)
             line(290,y,375,row.count.." "..row.unit..(#row.stacks>1 and ("  ("..#row.stacks.." stacks)") or ""),gold)
             if row.done then
                 line(686,y,177,"Credited",mint)
+            elseif row.review then
+                btn(686,y,177,"Review",function() a.reviewMail=index; G.confirm=nil; G.render() end,"active")
             else
-                confirm("credit"..row.key,"Credit",686,y,177,function() creditMail(r,row) end)
+                confirm("credit"..index,"Credit",686,y,177,function() creditMail(r,index) end)
             end
         end
     end

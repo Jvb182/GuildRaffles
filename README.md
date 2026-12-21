@@ -67,7 +67,9 @@ To fix duplicates, select the duplicate in **Entries → View players → Merge 
 
 **Remove player** deletes their credits from this raffle after all their entries have been withdrawn. **More → History & undo** lets the host undo the most recent credit change if no other change intervened.
 
-**Mail preview is optional.** Open your mailbox, then choose **Entries → Mail** (choose **Turn on mail preview** the first time) and **Scan**. Each row is one letter, with every matching stack in it added together. Choose **Credit**, then confirm. Guild Raffles reads attachment metadata for matching materials, skips COD and returned mail and rescans before applying a credit. It never collects attachments, reads mail bodies, sends mail or credits without your click. A credited letter shows **Credited** until you take its items, even if you take only some of them first. Another letter with the same stacks, from the same player or not, is still listed for credit. Manual entries cannot be matched automatically, so check History if you also recorded a letter by hand.
+**Mail preview is optional.** Open your mailbox, then choose **Entries → Mail** (choose **Turn on mail preview** the first time) and **Scan**. Each row totals all stacks of one matching material in a letter. For a mixed letter, credit each material separately before taking the items. Choose **Credit**, then confirm. The addon checks attachment metadata again and skips COD and returned mail. It never collects attachments, reads mail bodies, sends mail or credits automatically.
+
+WoW mailbox positions can change. Guild Raffles compares sender, material, stacks and estimated expiry to recognize earlier credits. If **Review** appears, check History and your records, including manual credits. The letter may match an older per-stack import or resemble another delivery. Choose **Add separate delivery** only if the entire row is new. If some stacks have already been credited, add only the remaining quantity manually in Entries.
 
 ## Hosting, trust and recovery
 

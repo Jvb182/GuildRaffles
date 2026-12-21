@@ -1401,6 +1401,111 @@ local function inbox(m,letters)
     return reads
 end
 do
+    local donor="Aster Moon"
+    local function setup()
+        local h=client("Willow Stone")
+        h.open("new"); h.click("Create draft")
+        local g=h.G
+        local r,letters=g.board(),{}
+        inbox(h,letters)
+        h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview")
+        local function letter(offset,n)
+            local items={}
+            for j=1,n do items[j]={"Linen Cloth",2589,20} end
+            letters[#letters+1]={sender=donor,at=h.env.GetServerTime()+86400+offset,items=items}
+        end
+        return h,g,r,letters,letter
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(1,1); letter(0,2)
+        h.click("Scan"); confirmAction(h,"Credit"); confirmAction(h,"Credit")
+        letters[1].wobble,letters[2].wobble=-0.6,-0.6
+        h.click("Scan")
+        assert(g.aux.mail[1].done and g.aux.mail[2].done and not visibleText(h,"Credit"))
+        assert(r.people[donor].donated==60)
+        print("PASS whole letter receipts survive rounding when one stack set is a subset")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(1,1); letter(0,1)
+        h.click("Scan"); confirmAction(h,"Credit")
+        table.remove(letters,1)
+        h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credit") and not visibleText(h,"Credited"))
+        assert(not g.creditMail(r,g.aux.mail[1],g.aux.mail))
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==40 and visibleText(h,"Credited"))
+        print("PASS one-second neighbours can be distinguished by review after collection")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,1); letter(0,1)
+        h.click("Scan"); confirmAction(h,"Credit")
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==40 and g.aux.mail[1].done and g.aux.mail[2].done)
+        local re=client("Willow Stone",h.env.GuildRafflesDB)
+        inbox(re,letters)
+        local rows=re.G.mailRows(re.G.db.boards[g.key(r)])
+        assert(rows[1].done and rows[2].done)
+        tool(h,"History & undo"); confirmAction(h,"Undo last credit")
+        assert(r.people[donor].donated==20)
+        h.click("Entries"); h.click("Mail"); h.click("Scan"); h.click("Review")
+        h.click("Add separate delivery"); table.remove(letters,1); h.click("Confirm")
+        assert(not g.aux.mail and r.people[donor].donated==20)
+        print("PASS same-expiry receipts survive reload, independent undo and stale review")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        for j=1,6 do letter(0,1) end
+        h.click("Scan"); h.click("Credit")
+        local n=0
+        for _,f in ipairs(h.frames) do
+            if f.caption and f:IsVisible() and f.caption:GetText()=="Confirm" then n=n+1 end
+        end
+        assert(n==1)
+        h.click(">")
+        assert(not visibleText(h,"Confirm") and not next(r.people))
+        print("PASS identical letter confirmation cannot move to another row or page")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,2)
+        assert(g.post(r,donor,20,0,nil,0,donor..":2589:20:1:review:2"))
+        h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credit"))
+        h.click("Review"); h.click("Add separate delivery")
+        table.remove(letters[1].items,1); h.click("Confirm")
+        assert(r.people[donor].donated==20 and not g.aux.mail)
+        h.click("Scan"); h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==40 and visibleText(h,"Credited"))
+        print("PASS legacy stack imports require fresh review and explicit separate credit")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,2)
+        h.click("Scan"); confirmAction(h,"Credit")
+        table.remove(letters,1)
+        h.AdvanceTime(6)
+        letter(0,2)
+        h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credited"))
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==80 and visibleText(h,"Credited"))
+        print("PASS replacement letter arriving after collection can be reviewed")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,1)
+        letters[1].days=29.9
+        h.click("Scan"); confirmAction(h,"Credit")
+        h.AdvanceTime(61); h.click("Scan")
+        assert(visibleText(h,"Review") and not visibleText(h,"Credit") and r.people[donor].donated==20)
+        print("PASS a cached daysLeft value does not expose a normal duplicate Credit")
+    end
+end
+
+do
     local h=client("Willow Stone")
     local g=h.G
     h.open("new")
