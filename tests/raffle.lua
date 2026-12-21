@@ -321,12 +321,12 @@ B.index=1
 B.render()
 print("PASS Shift-click item entry, quantities across clients, hover, click, chat links")
 b.type(B.me..":1","20")
-assert(visibleText(b,"Preview   66.7% chance    /    22 left") and not B.pending)
+assert(visibleText(b,"Preview   66.7% chance    /    22 left") and not next(B.pendingByKey))
 b.click("Save tickets")
-assert(B.pending)
+assert(next(B.pendingByKey))
 deliver(b,a)
 deliver(a,b)
-assert(not B.pending and B.balance(B.board(),B.me)==22)
+assert(not next(B.pendingByKey) and B.balance(B.board(),B.me)==22)
 assert(not G.bid(r,B.me,2,23,1))
 assert(not G.bid(r,B.me,1,23,0))
 assert(not G.credit(r,B.me,0,0))
@@ -366,7 +366,7 @@ assert(B.board().phase=="done" and B.winner(B.board(),2)==B.me)
 local who,roll,low,high=G.parseRoll("%2$d - %1$s (%3$d-%4$d)","14 - Birch (1-42)")
 assert(who=="Birch" and roll==14 and low==1 and high==42)
 local restored=client("Willow",a.env.GuildRafflesDB)
-assert(restored.G.db.boards[restored.G.db.hosted].phase=="done")
+assert(restored.G.db.boards[G.key(r)].phase=="done")
 assert(not G.identity("") and not G.identity("two words"))
 assert(not next(a.missingAPI) and not next(b.missingAPI))
 print("PASS lock, system rolls, ticket boundaries, synced winners, restore")
@@ -528,7 +528,7 @@ V.submitPlan(V.board(),V.plan(V.board(),V.me)); V.render() -- simulate a late re
 deliver(visitor,organizer)
 assert(not H.confirm and board.people[V.me].bids[1]==23)
 deliver(organizer,visitor)
-assert(not V.pending and value(visitor,fieldKey)=="23")
+assert(not next(V.pendingByKey) and value(visitor,fieldKey)=="23")
 print("PASS unsaved prizes and credits, proxy updates, refreshed confirmation after a late bid")
 
 organizer.click("Close entries")
@@ -539,12 +539,11 @@ organizer.Fire("CHAT_MSG_SYSTEM","River Birch rolls 5 (1-23)")
 assert(board.phase=="done")
 organizer.open("new")
 organizer.click("Create draft")
-assert(H.db.hosted==H.key(board) and H.page=="Create")
+assert(H.board().phase=="draft" and H.db.finals[H.key(board)])
 deliver(organizer,visitor)
 assert(V.board().phase=="done" and V.winner(V.board(),1)==V.me)
-organizer.click("Create draft")
-assert(H.board().phase=="draft" and H.db.hosted~=H.key(board))
-print("PASS final winner is sent before the next draft can replace the host board")
+assert(not H.db.finals[H.key(board)] and H.board().phase=="draft")
+print("PASS final winner is sent while the host works on a new draft")
 
 local large = H.board()
 for i=1,24 do assert(H.bundle(large,i,"Prize "..i,1,string.rep("x",200))) end
@@ -570,17 +569,17 @@ stream()
 V.go(H.key(large),"Bundles")
 visitor.type(fieldKey,"25")
 visitor.click("Save tickets")
-assert(V.pending)
+assert(next(V.pendingByKey))
 deliver(visitor,organizer)
 stream()
-assert(not V.pending and V.message:find("Entry confirmed") and value(visitor,fieldKey)=="25")
+assert(not next(V.pendingByKey) and V.message:find("Entry confirmed") and value(visitor,fieldKey)=="25")
 assert(V.balance(V.board(),V.me)==52)
 print("PASS 200 players across 24 bundles, slow confirmation during a large guild transfer")
 visitor.type(fieldKey,"24")
 visitor.click("Save tickets")
 assert(visibleText(visitor,"Waiting for host…"))
 visitor.Advance(19)
-assert(not V.pending and visibleText(visitor,"Refresh entries") and V.message:find("unconfirmed") and not visibleText(visitor,"Save tickets"))
+assert(not next(V.pendingByKey) and visibleText(visitor,"Refresh entries") and V.message:find("unconfirmed") and not visibleText(visitor,"Save tickets"))
 print("PASS disconnected host timeout and retry controls")
 
 -- Two unrelated guilds can use the same display name, and the same player can join both.
@@ -600,13 +599,13 @@ owner.Advance(2)
 assert(#owner.sent==0,"in-flight board sent after club ID changed before event")
 owner.Fire("PLAYER_GUILD_UPDATE","player")
 owner.Advance(3)
-assert(not M.db.hosted and #M.db.order==0 and M.board()==nil)
+assert(not next(M.db.finals) and #M.db.order==0 and M.board()==nil)
 for _,msg in ipairs(owner.sent) do assert(msg.text=="202:Q") end
 owner.sent={}
 owner.guild.id="101"
 owner.guild.name="Renamed guild"
 owner.Fire("PLAYER_GUILD_UPDATE","player")
-assert(M.db.boards[M.db.hosted]==original and M.guildName=="Renamed guild")
+assert(M.db.boards[M.key(original)]==original and M.guildName=="Renamed guild")
 owner.Advance(5)
 local same=client("Test Guest",nil,{name="Renamed guild",id="101"})
 local other=client("Test Guest",nil,{name="Renamed guild",id=202})
@@ -646,13 +645,13 @@ inject(switching,packets[1])
 assert(#switching.G.db.order==1)
 local old=switching.G.db.boards[M.key(original)]
 switching.G.submit(old,1,5)
-assert(switching.G.pending)
+assert(next(switching.G.pendingByKey))
 switching.guild.id=202
 switching.Fire("PLAYER_GUILD_UPDATE")
 switching.sent={}
 switching.G.submit(old,1,5)
 switching.Advance(20)
-assert(not switching.G.pending and #switching.sent==0)
+assert(not next(switching.G.pendingByKey) and #switching.sent==0)
 print("PASS partial packets, pending bids and stale board actions isolated across guild changes")
 
 local legacy={Moonwatch=M.db}
@@ -694,7 +693,7 @@ for _,id in ipairs({0, "0", -1, 1.5, 2^53, "unknown", ""}) do
     wide.guild.id=id
     wide.Fire("PLAYER_GUILD_UPDATE")
     wide.G.discover()
-    assert(not wide.G.guild() and not wide.G.db.hosted)
+    assert(not wide.G.guild() and #wide.G.db.order==0)
 end
 wide.env.C_Club.GetGuildClubId=function() error("Clubs unavailable") end
 wide.Fire("INITIAL_CLUBS_LOADED")
@@ -823,10 +822,10 @@ do
     assert(value(guest,g.me..":1")=="20")
     local function save()
         guest.click("Save tickets")
-        assert(g.pending and visibleText(guest,"Waiting for host…"))
+        assert(next(g.pendingByKey) and visibleText(guest,"Waiting for host…"))
         deliver(guest,host)
         deliver(host,guest)
-        assert(not g.pending and g.message:find("Entry confirmed"))
+        assert(not next(g.pendingByKey) and g.message:find("Entry confirmed"))
     end
     save()
     icon:GetScript("OnEnter")(icon)
@@ -1629,7 +1628,7 @@ do
     tool(re,"Copy raffle")
     re.click("Create copy")
     local copy=re.G.board()
-    assert(copy.phase=="draft" and not next(copy.people) and #copy.bundles==2 and not re.G.canOpen(copy))
+    assert(copy.phase=="draft" and not next(copy.people) and #copy.bundles==2 and re.G.canOpen(copy))
     print("PASS draft recovery, settings, bag search, duplicate, reorder, multiple rates, rename, merge, undo, delete, copy")
 end
 
@@ -1654,12 +1653,12 @@ do
     v.click(">")
     v.type(b.me..":7","23")
     v.click("Save tickets")
-    assert(not b.pending and not next(r.people[b.me].bids))
+    assert(not next(b.pendingByKey) and not next(r.people[b.me].bids))
     v.type(b.me..":7","22")
     v.click("Save tickets")
     deliver(v,h)
     deliver(h,v)
-    assert(not b.pending and g.balance(r,b.me)==0)
+    assert(not next(b.pendingByKey) and g.balance(r,b.me)==0)
     local donor=r.people[b.me]
     assert(donor.bids[1]==20 and donor.bids[7]==22 and donor.seq==1)
     v.type(b.me..":7","2")
@@ -1673,13 +1672,13 @@ do
     h.click("Check sync")
     deliver(h,v)
     deliver(v,h)
-    assert(g.peers[b.me].rev==r.rev)
+    assert(g.peersFor(r)[b.me].rev==r.rev)
     h.click("Pause")
     assert(r.paused and not g.allocate(r,b.me,{1,0,0,0,0,0,0},2,false))
     deliver(h,v)
     assert(not visibleText(v,"Save tickets"))
     deliver(v,h)
-    assert(g.peers[b.me].rev==r.rev)
+    assert(g.peersFor(r)[b.me].rev==r.rev)
     h.click("Resume")
     confirmAction(h,"Remind players")
     h.AdvanceTime(122)
@@ -1697,7 +1696,7 @@ do
     tool(h,"Draw controls")
     h.click("Draw winner")
     h.Advance(13)
-    assert(g.late and not r.bundles[1].roll)
+    assert(g.missedRolls[r] and not r.bundles[1].roll)
     h.Fire("CHAT_MSG_SYSTEM","Elm Branch rolls 3 (1-40)")
     assert(not r.bundles[1].roll)
     h.type("manual","41")
@@ -2127,7 +2126,7 @@ do
     local v=visit(h)
     v.click("Use rest"); v.click("Save tickets")
     tool(h,"Review entries"); h.click("Pause"); deliver(v,h); deliver(h,v)
-    assert(not v.G.pending and not r.people[v.G.me].bids[1])
+    assert(not next(v.G.pendingByKey) and not r.people[v.G.me].bids[1])
     h.click("Resume"); deliver(h,v)
     local shown
     for _,field in ipairs(v.frames) do
@@ -2201,7 +2200,7 @@ do
         if msg.text:find(":V^",1,true) then delayed=msg
         else h.Fire("CHAT_MSG_ADDON",msg.prefix,msg.text,msg.channel,v.G.me) end
     end
-    assert(delayed and g.peers[v.G.me].state=="pending")
+    assert(delayed and g.peersFor(r)[v.G.me].state=="pending")
     decide(h,"Close entries")
     h.Fire("CHAT_MSG_ADDON",delayed.prefix,delayed.text,delayed.channel,v.G.me)
     deliver(h,v)
@@ -2234,7 +2233,7 @@ do
     v.type("Cliff Pine:1","20")
     v.G.ui.showBundle(2)
     v.click("Save tickets")
-    assert(v.G.page=="Tickets" and visibleText(v,"Pet pack") and not v.G.pending)
+    assert(v.G.page=="Tickets" and visibleText(v,"Pet pack") and not next(v.G.pendingByKey))
     v.click("Use rest")
     v.click("Save tickets")
     deliver(v,h); deliver(h,v)
@@ -2257,7 +2256,7 @@ do
     h.click("Resume")
     h.Fire("CHAT_MSG_ADDON",delayed.prefix,delayed.text,delayed.channel,v.G.me)
     deliver(h,v)
-    assert(not v.G.pending and r.people[v.G.me].bids[1]==42)
+    assert(not next(v.G.pendingByKey) and r.people[v.G.me].bids[1]==42)
     assert(value(v,"Cliff Pine:1")=="42" and v.G.message:find("not confirmed"))
     print("PASS hidden edit review, pending receipt survival, stale request across pause and resume")
 end
@@ -2413,21 +2412,21 @@ do
     h.click("Entries"); decide(h,"Close entries"); deliver(h,v)
     tool(h,"Draw controls")
     h.click("Draw winner"); h.Advance(13)
-    assert(g.late.index==1 and r.pendingRoll==1)
+    assert(g.missedRolls[r].index==1 and r.pendingRoll==1)
     h.click("Next prize"); h.click("Draw winner"); h.click("Draw all")
-    assert(g.late.index==1 and not g.rolling and not g.runningDraw)
+    assert(g.missedRolls[r].index==1 and not g.rolling and not g.runningDraw)
     decide(h,"Reopen entries")
     assert(r.phase=="locked")
     h=client("Spring Bloom",h.env.GuildRafflesDB); g=h.G
     h.open("list"); h.click("View"); h.Advance(4)
     tool(h,"Draw controls")
-    assert(g.late.index==1 and visibleText(h,"Retry missing roll"))
+    assert(g.missedRolls[r].index==1 and visibleText(h,"Retry missing roll"))
     decide(h,"Retry missing roll")
     assert(g.rolling.index==1)
     v.Fire("CHAT_MSG_SYSTEM","Wrong Person rolls 14 (1-22)")
     v.Fire("CHAT_MSG_SYSTEM","Spring Bloom rolls 4 (1-20)")
     h.Fire("CHAT_MSG_SYSTEM","Spring Bloom rolls 4 (1-20)")
-    assert(r.bundles[1].roll==4 and not r.pendingRoll and not g.late)
+    assert(r.bundles[1].roll==4 and not r.pendingRoll and not g.missedRolls[r])
     h.click("Next prize"); h.click("Draw winner")
     h.Fire("CHAT_MSG_SYSTEM","Spring Bloom rolls 14 (1-22)")
     deliver(h,v)
@@ -2477,9 +2476,9 @@ do
     v.click("Use rest"); v.click("Save tickets")
     v.sent={}
     v.Advance(19)
-    assert(not v.G.pending and v.G.unverified[g.key(r)])
+    assert(not next(v.G.pendingByKey) and v.G.unverified[g.key(r)])
     v.click("Refresh entries")
-    assert(not v.G.pending and v.G.message:find("fresh copy"))
+    assert(not next(v.G.pendingByKey) and v.G.message:find("fresh copy"))
     v.click("My tickets")
     assert(not visibleText(v,"Save tickets"))
     deliver(v,h); deliver(h,v)
@@ -2749,7 +2748,7 @@ do
     assert(visibleText(h,"Gift 3") and visibleText(h,"Gift 4"))
     assert(not enabled(h,"Use rest") and not enabled(h,"+") and enabled(h,"Save tickets"))
     h.click("Save tickets")
-    assert(g.pending and not visibleText(h,"Save tickets"))
+    assert(next(g.pendingByKey) and not visibleText(h,"Save tickets"))
     deliver(h,host);deliver(host,h)
     assert(not enabled(h,"Save tickets"))
     assert(g.balance(g.board(),name)==0 and host.G.balance(board,name)==0)
@@ -2961,4 +2960,194 @@ do
     h.click("When I start");h.click("Never");h.click("Save settings")
     assert(not r.startAt and not r.minutes)
     print("PASS single-panel setup: time picker, past time, tomorrow, pause and settings in one save")
+end
+
+-- Multiple live boards share a sender, never a ledger, timer or confirmation.
+do
+    local function setup(g,title,player)
+        local r=assert(g.create(title,"Cloth",5))
+        assert(g.bundle(r,1,"Prize",1,"Bundle"))
+        assert(g.credit(r,player,100,0))
+        return r
+    end
+    local function start(g,r)
+        assert(g.activate(r))
+        g.changed(r)
+        return g.key(r)
+    end
+    local h,v=client("Oak Hill"),client("Ash Tree")
+    local g,b=h.G,v.G
+    local a=setup(g,"First",b.me)
+    local ka=start(g,a)
+    local c=setup(g,"Second",b.me)
+    local kc=start(g,c)
+    local private=setup(g,"Private",b.me)
+    h.Advance(6); h.sent={}
+    v.open("list")
+    deliver(v,h); deliver(h,v)
+    assert(#b.db.order==2 and b.db.boards[ka] and b.db.boards[kc] and not b.db.boards[g.key(private)])
+    b.go(ka,"Tickets")
+    v.type(b.me..":1","9"); v.click("Save tickets")
+    b.go(kc,"Tickets")
+    v.type(b.me..":1","4"); v.click("Save tickets")
+    assert(b.pendingByKey[ka] and b.pendingByKey[kc])
+    local delayed
+    for _,msg in ipairs(v.sent) do
+        if msg.text:find(":V^"..g.me.."^"..a.id.."^",1,true) then delayed=msg
+        else h.Fire("CHAT_MSG_ADDON",msg.prefix,msg.text,msg.channel,b.me) end
+    end
+    v.sent={}
+    assert(delayed and g.isPending(a,b.me) and not g.isPending(c,b.me))
+    assert(not a.people[b.me].bids[1] and c.people[b.me].bids[1]==4)
+    deliver(h,v)
+    assert(b.pendingByKey[ka] and not b.pendingByKey[kc])
+    h.Fire("CHAT_MSG_ADDON",delayed.prefix,delayed.text,delayed.channel,b.me)
+    deliver(h,v)
+    assert(not next(b.pendingByKey) and b.board().id==c.id)
+    assert(b.db.boards[ka].people[b.me].bids[1]==9 and b.db.boards[kc].people[b.me].bids[1]==4)
+    g.checkSync(a); g.checkSync(c)
+    deliver(h,v); deliver(v,h)
+    assert(g.peersFor(a)[b.me].rev==a.rev and g.peersFor(c)[b.me].rev==c.rev)
+    print("PASS simultaneous entries, independent confirmations and sync probes for one host and player")
+
+    assert(g.advance(a)); g.changed(a)
+    assert(g.advance(c)); g.changed(c)
+    deliver(h,v)
+    assert(g.sharedLock[a] and g.sharedLock[c])
+    g.go(ka,"Results"); g.draw(a,1)
+    g.go(kc,"Results"); g.draw(c,1)
+    assert(g.rolling.board==a and not c.pendingRoll)
+    h.Fire("CHAT_MSG_SYSTEM","Oak Hill rolls 3 (1-4)")
+    assert(not a.bundles[1].roll)
+    h.Fire("CHAT_MSG_SYSTEM","Oak Hill rolls 6 (1-9)")
+    assert(a.phase=="done" and a.bundles[1].roll==6 and c.phase=="locked")
+    g.draw(c,1)
+    h.Fire("CHAT_MSG_SYSTEM","Oak Hill rolls 3 (1-4)")
+    assert(g.db.finals[ka] and g.db.finals[kc])
+    local restored=client(g.me,h.env.GuildRafflesDB)
+    deliver(restored,v)
+    assert(not next(restored.G.db.finals))
+    assert(b.db.boards[ka].bundles[1].roll==6 and b.db.boards[kc].bundles[1].roll==3)
+    print("PASS roll routing while switching raffles and two unsent final ledgers restored on login")
+
+    h=client("Oak Hill");g=h.G
+    a=setup(g,"First",b.me); c=setup(g,"Second",b.me)
+    a.startAt,c.startAt=h.now+3,h.now+3
+    a.minutes,c.minutes=1,2
+    h.AdvanceTime(3)
+    assert(g.accepting(a) and g.accepting(c))
+    h.AdvanceTime(61)
+    assert(a.paused and g.accepting(c) and not c.paused)
+    h.AdvanceTime(60)
+    assert(c.paused and a.window==1 and c.window==1)
+    print("PASS overlapping scheduled openings and independent pause deadlines")
+
+    -- Guests who missed both cancellations must be able to recover the
+    -- earlier result even after the host's last-result pointer has changed.
+    local guest=client(b.me)
+    deliver(h,guest)
+    assert(guest.G.db.boards[g.key(a)].phase=="open")
+    assert(g.cancel(a));g.changed(a)
+    assert(g.cancel(c));g.changed(c)
+    h.Advance(6);h.sent={}
+    local first=assert(guest.G.db.boards[g.key(a)])
+    guest.G.refreshBoard(first)
+    deliver(guest,h);deliver(h,guest)
+    assert(guest.G.db.boards[g.key(a)].phase=="cancelled")
+    print("PASS direct refresh retrieves the earlier of two missed final boards")
+
+    h=client("Oak Hill");g=h.G
+    a=setup(g,"First",b.me);ka=start(g,a)
+    c=setup(g,"Second",b.me);kc=start(g,c)
+    for _,r in ipairs({a,c}) do
+        assert(g.bid(r,b.me,1,5,0))
+        assert(g.advance(r));g.changed(r)
+    end
+    h.Advance(6)
+    g.draw(a,1);h.Advance(13)
+    g.draw(c,1)
+    assert(not g.rolling and g.missedRolls[a] and not c.pendingRoll)
+    h=client("Oak Hill",h.env.GuildRafflesDB); g=h.G
+    h.Advance(6)
+    assert(g.missedRolls[a] and g.sharedLock[c])
+    g.go(ka,"Results");g.retryRoll(g.missedRolls[a])
+    h.Fire("CHAT_MSG_SYSTEM","Oak Hill rolls 3 (1-5)")
+    g.go(kc,"Results");g.draw(c,1)
+    h.Fire("CHAT_MSG_SYSTEM","Oak Hill rolls 4 (1-5)")
+    assert(a.bundles[1].roll==3 and c.bundles[1].roll==4)
+    print("PASS same-range late roll cannot be mistaken for a different raffle after timeout")
+
+    h=client("Oak Hill");g=h.G
+    a=setup(g,"First",b.me);ka=start(g,a)
+    c=setup(g,"Second",b.me);kc=start(g,c)
+    assert(g.cancel(c));g.changed(c)
+    for i=1,28 do setup(g,"Private "..i,b.me) end
+    assert(#g.db.order==30)
+    local incoming=assert(g.new("Guest","Silk",1,"4444"))
+    incoming.host=b.me
+    assert(not g.remember(incoming))
+    assert(g.db.boards[ka]==a and g.db.boards[kc]==c)
+    h.Advance(6)
+    assert(g.remember(incoming) and g.db.boards[ka]==a and not g.db.boards[kc])
+    print("PASS storage pressure protects hosted raffles and unsent results")
+
+    h=client("Oak Hill");g=h.G
+    a=setup(g,"First",b.me);ka=start(g,a)
+    c=setup(g,"Second",b.me);kc=start(g,c)
+    a.assistant=b.me
+    g.changed(a)
+    v=client(b.me); b=v.G
+    deliver(h,v)
+    b.assist(b.db.boards[ka],b.me,5,0)
+    deliver(v,h)
+    assert(a.people[b.me].donated==105 and c.people[b.me].donated==100)
+    assert(g.board()==c)
+    local own=setup(b,"My raffle",g.me)
+    start(b,own)
+    a.offer,a.paused=b.me,true
+    g.nextWindow(a);g.changed(a)
+    deliver(h,v)
+    b.cloneBoard(b.db.boards[ka],true)
+    local copy=b.board()
+    assert(copy.awaiting and copy.phase=="draft" and own.phase=="open")
+    deliver(v,h);deliver(h,v)
+    assert(a.phase=="cancelled" and c.phase=="open" and not copy.awaiting)
+    start(b,copy)
+    assert(own.phase=="open" and copy.phase=="open")
+    print("PASS assistant credit and hosting transfer while both hosts have other live boards")
+
+    h=client("Oak Hill");g=h.G
+    a=setup(g,"Final",b.me);ka=start(g,a)
+    assert(g.cancel(a));g.changed(a)
+    g.db.hosted,g.db.finalKey,g.db.finals,g.db.latestResult=ka,ka,nil,nil
+    h=client("Oak Hill",h.env.GuildRafflesDB);g=h.G
+    assert(g.db.finals[ka] and g.db.latestResult==ka)
+    c=setup(g,"Live",b.me);kc=start(g,c)
+    v=client(b.me);deliver(h,v)
+    assert(v.G.db.boards[ka].phase=="cancelled" and v.G.db.boards[kc].phase=="open")
+    assert(not next(g.db.finals))
+    print("PASS legacy unsent result migrates independently of a new live raffle")
+end
+
+do
+    local h=client("Hazel Crest")
+    local g=h.G
+    local first,second=openBoard(h),openBoard(h)
+    for _,r in ipairs({first,second}) do
+        assert(g.advance(r));assert(g.record(r,1,1))
+    end
+    local winner=g.winner(first,1)
+    h.env.GetSendMailItem=function(slot)
+        if slot==1 then return "item",8492,0,1 end
+        if slot==2 then return "item",4401,0,1 end
+    end
+    h.env.SendMail(winner,"Guild Raffles prize: Gift 1","")
+    h.Fire("MAIL_SEND_SUCCESS")
+    assert(not first.bundles[1].delivered and not second.bundles[1].delivered)
+    assert(g.deliveryNote:find("multiple prizes"))
+    g.mailPrep={key=g.key(second),i=1}
+    h.env.SendMail(winner,"Guild Raffles prize: Gift 1","")
+    h.Fire("MAIL_SEND_SUCCESS")
+    assert(not first.bundles[1].delivered and second.bundles[1].delivered)
+    print("PASS duplicate prize and winner across boards need a clear mail match")
 end

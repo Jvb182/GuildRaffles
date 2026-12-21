@@ -123,19 +123,24 @@ end
 local function row(index)
     if rows[index] then return rows[index] end
     local f=CreateFrame("Frame",nil,panel)
-    f:SetSize(316,44)
+    f:SetSize(316,60)
+    f.raffle=f:CreateFontString(nil,"OVERLAY","GameFontDisableSmall")
+    f.raffle:SetPoint("LEFT",f,"TOPLEFT",0,-8)
+    f.raffle:SetSize(316,16)
+    f.raffle:SetJustifyH("LEFT")
+    f.raffle:SetWordWrap(false)
     f.name=f:CreateFontString(nil,"OVERLAY","GameFontHighlight")
-    f.name:SetPoint("LEFT",f,"TOPLEFT",0,-10)
+    f.name:SetPoint("LEFT",f,"TOPLEFT",0,-27)
     f.name:SetWidth(150)
     f.name:SetJustifyH("LEFT")
     f.items=f:CreateFontString(nil,"OVERLAY","GameFontDisableSmall")
-    f.items:SetPoint("LEFT",f,"TOPLEFT",0,-28)
+    f.items:SetPoint("LEFT",f,"TOPLEFT",0,-45)
     f.items:SetWidth(150)
     f.items:SetJustifyH("LEFT")
     f.fillButton=CreateFrame("Button",nil,f,"UIPanelButtonTemplate")
-    f.fillButton:SetSize(60,22); f.fillButton:SetPoint("TOPRIGHT",-100,-4); f.fillButton:SetText("Fill in")
+    f.fillButton:SetSize(60,22); f.fillButton:SetPoint("TOPRIGHT",-100,-20); f.fillButton:SetText("Fill in")
     f.markButton=CreateFrame("Button",nil,f,"UIPanelButtonTemplate")
-    f.markButton:SetSize(96,22); f.markButton:SetPoint("TOPRIGHT",0,-4); f.markButton:SetText("Mark delivered")
+    f.markButton:SetSize(96,22); f.markButton:SetPoint("TOPRIGHT",0,-20); f.markButton:SetText("Mark delivered")
     rows[index]=f
     return f
 end
@@ -154,7 +159,8 @@ function G.refreshMailPanel()
         local o=list[index]
         if o then
             f=row(index)
-            f:SetPoint("TOPLEFT",12,-32-(index-1)*46)
+            f:SetPoint("TOPLEFT",12,-32-(index-1)*62)
+            f.raffle:SetText(o.r.title)
             f.name:SetText(o.b.title.."  →  "..G.short(o.winner))
             local parts,short={},false
             for _,n in ipairs(missing(o)) do
@@ -177,7 +183,7 @@ function G.refreshMailPanel()
     local more=#list-shown
     panel.note:SetText((G.deliveryNote or "Fill in a mail, attach the items and press Send. Guild Raffles marks the prize delivered when everything is sent.")
         ..(more>0 and ("  "..more.." more not shown.") or ""))
-    panel:SetHeight(32+shown*46+52)
+    panel:SetHeight(32+shown*62+52)
 end
 
 local function showPanel()
@@ -219,27 +225,31 @@ function G.mailSent()
     outgoing=nil
     if not mail then return end
     local list=G.owed()
-    local pick
-    -- Prefer the prize that Fill in prepared, then the subject, then the name.
+    -- A player can win the same item on several boards. Only credit a
+    -- unique match unless Fill in explicitly selected the raffle and prize.
+    local prep=G.mailPrep
+    G.mailPrep=nil
+    local pick,best,ambiguous=nil,0,false
     for _,o in ipairs(list) do
-        if G.mailPrep and G.mailPrep.key==o.key and G.mailPrep.i==o.i and sameName(mail.to,o.winner) then pick=o end
-    end
-    if not pick then
-        for _,o in ipairs(list) do
-            if mail.subject==SUBJECT..o.b.title and sameName(mail.to,o.winner) then pick=o end
-        end
-    end
-    if not pick then
-        for _,o in ipairs(list) do
-            if sameName(mail.to,o.winner) then
+        if sameName(mail.to,o.winner) then
+            local score=0
+            if prep and prep.key==o.key and prep.i==o.i then score=4
+            else
+                if mail.subject==SUBJECT..o.b.title then score=2 end
                 for _,item in ipairs(o.b.items or {}) do
-                    if mail.items[item.id] then pick=pick or o end
+                    if mail.items[item.id] then score=score+1; break end
                 end
             end
+            if score>best then pick,best,ambiguous=o,score,false
+            elseif score==best and score>0 then ambiguous=true end
         end
     end
+    if ambiguous then
+        G.deliveryNote="Mail matched multiple prizes. Check the raffle and mark the correct prize delivered manually."
+        print("|cffffcc72Guild Raffles|r: "..G.deliveryNote)
+        return G.refreshMailPanel()
+    end
     if not pick then return end
-    G.mailPrep=nil
     local done=sent(pick)
     for id,count in pairs(mail.items) do done[id]=(done[id] or 0)+count end
     local say=print

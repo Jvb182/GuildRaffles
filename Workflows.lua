@@ -1,5 +1,5 @@
 local _, G = ...
-G.version="0.3.2"
+G.version="0.4.0"
 -- Wire compatibility tag. Bump only when Network.lua messages change.
 G.protocol="0.3.0"
 function G.copy(t)
@@ -349,19 +349,15 @@ function G.countLabel(n,noun)
 end
 
 function G.canOpen(r)
-    if r.awaiting then return false end
-    if not G.guild() or r.host~=G.me or G.db.boards[G.key(r)]~=r then return false end
-    local old=G.db.boards[G.db.hosted]
-    return not G.db.finalKey and (not old or r==old or old.phase=="draft" or old.phase=="done" or old.phase=="cancelled")
+    return r.phase=="draft" and not r.awaiting and not r.expired and G.guild()
+        and G.host(r) and G.db.boards[G.key(r)]==r
 end
 
 function G.activate(r)
     if r.awaiting then return nil,"Wait for the original host to confirm the transfer." end
-    if not G.canOpen(r) then return nil,"Finish the active raffle and sync its results first." end
+    if not G.canOpen(r) then return nil,"Select a saved draft in your current guild first." end
     local ok,err=G.advance(r)
     if not ok then return nil,err end
-    G.db.hosted=G.key(r)
-    G.peers={}
     if r.sourceKey then
         G.db.openedTransfers=G.db.openedTransfers or {}
         G.db.openedTransfers[r.sourceKey]=true
@@ -403,8 +399,6 @@ function G.cloneBoard(r,takeover)
         local prior=G.inheritedDraft(key)
         if prior then return G.go(G.key(prior),"Organize") end
         if G.db.openedTransfers and G.db.openedTransfers[key] then return G.notice("This transfer was already opened.") end
-        local hosted=G.db.boards[G.db.hosted]
-        if hosted and (hosted.phase=="open" or hosted.phase=="locked") then return G.notice("Finish your other raffle before accepting.") end
     end
     local new=G.create(r.title,r.unit,r.rate)
     if not new then return end
@@ -431,8 +425,8 @@ end
 
 function G.startAll(r)
     if r.pendingRoll then return G.notice("Resolve the missed roll first.") end
-    if G.runningDraw then return G.notice("A draw is already running.") end
-    if G.rolling or r.phase~="locked" or not G.host(r) then return end
+    if G.runningDraw or G.rolling then return G.notice("Wait for the current draw to finish.") end
+    if r.phase~="locked" or not G.host(r) then return end
     if not G.sharedLock[r] then return G.notice("Wait for the locked entries to finish sending.") end
     G.runningDraw,G.nextDraw=r,0
     G.notice("Drawing populated bundles in order.")
@@ -469,13 +463,12 @@ function G.tickEvent(now)
                 G.changed(b,"Missed opening • "..b.title..". Open manually or set a new schedule.")
             elseif G.activate(b) then G.changed(b,"Scheduled raffle opened.") end
         end
-    end
-    local r=G.db.boards[G.db.hosted]
-    if r and r.phase=="open" and r.deadline and t>=r.deadline and not r.paused and G.guild() then
-        r.paused=true
-        G.nextWindow(r)
-        G.audit(r,"Deadline reached. Entries paused for review.")
-        G.changed(r,"Time is up. Review Entries before locking.")
+        if G.host(b) and b.phase=="open" and b.deadline and t>=b.deadline and not b.paused and G.guild() then
+            b.paused=true
+            G.nextWindow(b)
+            G.audit(b,"Deadline reached. Entries paused for review.")
+            G.changed(b,"Time is up for "..b.title..". Review Entries before locking.")
+        end
     end
     local shown=G.board()
     if shown and shown.deadline and shown.phase=="open" and G.visible() and
@@ -486,7 +479,7 @@ function G.tickEvent(now)
 end
 
 function G.reopen(r)
-    if r.phase~="locked" or r.pendingRoll or G.rolling or G.runningDraw then return G.notice("Finish the active roll first.") end
+    if r.phase~="locked" or r.pendingRoll or G.runningDraw==r then return G.notice("Finish the active roll first.") end
     for _,b in ipairs(r.bundles) do if b.roll or (b.attempt or 0)>0 then return G.notice("Recorded winners prevent reopening.") end end
     G.sharedLock[r]=nil
     r.phase,r.round,r.paused,r.deadline="open",(r.round or 0)+1,nil,nil
@@ -501,17 +494,20 @@ end
 function G.redraw(r,i)
     if r.pendingRoll then return G.notice("Resolve the missed roll before resetting a result.") end
     local b=r.bundles[i]
-    if not b or not b.roll or b.delivered or G.rolling or G.runningDraw then return G.notice("Choose an undelivered prize with a recorded winner.") end
+    if not b or not b.roll or b.delivered or G.runningDraw==r then return G.notice("Choose an undelivered prize with a recorded winner.") end
     for _,other in ipairs(r.bundles) do
         if r.unique and other.roll and other.order>b.order then return G.notice("With one win per player only the most recent draw can be repeated.") end
     end
-    if G.db.hosted~=G.key(r) then return G.notice("Archived draws are final.") end
+    local key=G.key(r)
+    if not G.host(r) or G.db.boards[key]~=r or (G.db.hidden and G.db.hidden[key])
+        or (r.phase~="locked" and r.phase~="done") then return G.notice("Archived draws are final.") end
     G.audit(r,"Redraw #"..i.." • prior winner "..G.winner(r,i).." • ticket "..b.roll)
     b.attempt=(b.attempt or 0)+1
     b.roll,b.winner,b.order,b.manual=nil,nil,nil,nil
     r.phase="locked"
     G.sharedLock[r]=nil
-    G.db.finalKey=nil
+    G.db.finals[key]=nil
+    if G.db.latestResult==key then G.db.latestResult=nil end
     G.changed(r,"Previous result logged. Draw this prize again after sync.")
 end
 
