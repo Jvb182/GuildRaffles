@@ -926,36 +926,21 @@ local function report(r)
 end
 
 
-local function sameStack(a,b)
-    return a.key==b.key and a.rule==b.rule and a.slot==b.slot and a.inbox==b.inbox
-        and a.prior==b.prior and a.similar==b.similar
-end
-
-local function creditAttachment(r,row)
+local function creditMail(r,row)
+    -- Rescan first: the letter must still be there with the same contents.
     local ok,list=pcall(G.mailRows,r)
     if ok then
         for _,fresh in ipairs(list) do
-            if sameStack(row,fresh) then
-                local token=row.key
-                if row.prior>0 then
-                    local n=1
-                    repeat
-                        token=row.key..":review:"..n
-                        n=n+1
-                    until not r.imported[token]
-                end
-                local saved,err,name=G.post(r,row.sender,row.count,0,nil,row.rule,token)
+            if fresh.key==row.key and fresh.inbox==row.inbox and not fresh.done then
+                local saved,err,name=G.creditMail(r,fresh,list)
                 if not saved then return G.notice(err) end
-                -- The inbox itself is unchanged. Refresh matching counts locally.
-                for _,v in ipairs(list) do
-                    if v.group==row.group then v.prior=v.prior+1 end
-                end
-                G.aux.mail,G.aux.stack=list,nil
-                return G.changed(r,"Credited "..name..". Attachment left in the mailbox.")
+                fresh.done=true
+                G.aux.mail=list
+                return G.changed(r,"Credited "..row.count.." "..row.unit.." to "..name..". You can take the items now.")
             end
         end
     end
-    G.aux.mail,G.aux.stack=nil,nil
+    G.aux.mail=nil
     G.render()
     G.notice("Mail changed or unavailable. Scan again before crediting.")
 end
@@ -965,18 +950,12 @@ local function mail(r)
     local a=G.aux
     btn(703,247,161,"Settings",function() G.go(nil,"Settings") end)
     if not G.prefs.mail then
-        return note(46,253,635,78,"Mail preview is off. Turn it on in character settings to scan manually. Nothing is collected or credited automatically.")
-    end
-    if a.stack then
-        local row=a.stack
-        line(46,251,610,"Check similar deliveries",gold)
-        line(46,297,783,row.sender.."   •   "..row.count.." "..row.unit.."   •   mail "..row.inbox..", slot "..row.slot)
-        line(46,341,780,row.prior.." matching mail credits in this raffle   /   "..row.similar.." matching attachments visible",mint)
-        note(46,382,768,82,"WoW does not identify which identical stack was credited. Check your records, including any manual credits. Add only if this is a separate, uncounted delivery.")
-        btn(46,493,175,"< Mail",function() a.stack=nil; G.confirm=nil; G.render() end)
-        btn(237,493,178,"View history",function() G.tool("History") end)
-        confirm("separate"..row.key,"Add separate delivery",435,493,273,function() creditAttachment(r,row) end)
-        return
+        note(46,253,635,78,"Mail preview is off. Turn it on to scan your inbox for entry items. Nothing is collected or credited without your click.")
+        return btn(46,345,230,"Turn on mail preview",function()
+            G.prefs.mail=true
+            G.notice("Mail preview on. Open your mailbox, then click Scan.")
+            G.render()
+        end,"active")
     end
     local function scan()
         local ok,rows,msg=pcall(G.mailRows,r)
@@ -987,23 +966,19 @@ local function mail(r)
         return a.mail
     end
     btn(46,247,130,"Scan",scan,"active")
-    line(189,249,370,a.mail and (#a.mail.." matching attachments") or "Open the mailbox, then scan.")
+    line(189,249,370,a.mail and G.countLabel(#a.mail,"matching letter") or "Open the mailbox, then scan.")
     local offset=page("attachments",#(a.mail or {}),5,570,250)
-    note(46,286,817,55,"Match by exact item name. Similar stacks can look alike after mail changes. Check History first. This credits tickets only and leaves mail untouched.")
+    note(46,286,817,55,"One row per letter, all matching stacks added together. Credited letters stay marked until you take the items. This credits tickets only and leaves mail untouched.")
     for j=1,5 do
         local row=a.mail and a.mail[offset+j]
         if row then
             local y=348+(j-1)*43
             line(46,y,233,row.sender)
-            line(290,y,375,row.unit.." × "..row.count,gold)
-            if row.prior>0 then
-                btn(686,y,177,"Review • "..row.prior.." prior",function()
-                    a.stack=row
-                    G.confirm=nil
-                    G.render()
-                end,"active")
+            line(290,y,375,row.count.." "..row.unit..(row.stacks>1 and ("  ("..row.stacks.." stacks)") or ""),gold)
+            if row.done then
+                line(686,y,177,"Credited",mint)
             else
-                confirm("credit"..row.key,"Credit",686,y,177,function() creditAttachment(r,row) end)
+                confirm("credit"..row.key,"Credit",686,y,177,function() creditMail(r,row) end)
             end
         end
     end

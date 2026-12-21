@@ -146,7 +146,7 @@ end
 -- New receipts add to the balance. Only an explicit edit can replace totals.
 function G.post(r,raw,units,extra,editing,material,mail,actor)
     if not G.editable(r) then return nil,"Entries are locked." end
-    if mail and r.imported and r.imported[mail] then return nil,"This attachment was already credited." end
+    if mail and r.imported and r.imported[mail] then return nil,"This letter was already credited." end
     local name=G.ledgerName(raw)
     units,extra=G.number(units,10000000),G.number(extra)
     material=material or 0
@@ -517,39 +517,99 @@ end
 
 -- Read attachment metadata only while the mailbox is open. No collection,
 -- mail body access or outgoing mail. Matching item names must be exact.
+--
+-- One row per mail and material: every matching stack in a letter is credited
+-- together. A letter is identified by its sender and the moment it expires,
+-- which is fixed when it is sent and so tells apart two letters with identical
+-- stacks. A credited letter keeps showing as credited until it is collected,
+-- even after some of its stacks are taken.
+local MAIL_SLACK=60 -- seconds of rounding allowed between scans
+local function mailToken(sender,rule,expires,count)
+    return "mail:"..sender..":"..rule..":"..expires..":"..count
+end
+local function creditedMails(r)
+    local list={}
+    for token,value in pairs(r.imported or {}) do
+        local sender,rule,expires,count=token:match("^mail:(.+):(%d+):(%d+):(%d+)$")
+        if sender then
+            local key=sender..":"..rule
+            list[key]=list[key] or {}
+            table.insert(list[key],{expires=tonumber(expires),count=tonumber(count),
+                near=type(value)=="table" and value or {}})
+        end
+    end
+    return list
+end
+
 function G.mailRows(r)
-    if not G.prefs.mail then return {},"Mail preview is off. Enable it in Settings." end
+    if not G.prefs.mail then return {},"Mail preview is off. Turn it on here or in Settings." end
     if not (MailFrame and MailFrame:IsShown() and GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then
         return {},"Open your mailbox first, then click Scan."
     end
-    local results,seen,prior={},{},{}
-    -- An attachment position is not a delivery ID. Count historical credits
-    -- with the same sender, item and stack size, including older saves.
-    for token in pairs(r.imported or {}) do
-        local group=token:match("^(.-:%d+:%d+):")
-        if group then prior[group]=(prior[group] or 0)+1 end
-    end
+    local results,now={},GetServerTime()
     for i=1,GetInboxNumItems() do
-        local _,_,sender,_,_,cod,_,has,_,returned=GetInboxHeaderInfo(i)
-        if has and not returned and (cod or 0)==0 and G.ledgerName(sender) then
-            for j=1,16 do
+        local _,_,sender,_,_,cod,daysLeft,has,_,returned=GetInboxHeaderInfo(i)
+        if has and not returned and (cod or 0)==0 and type(daysLeft)=="number" and G.ledgerName(sender) then
+            local expires=math.floor(now+daysLeft*86400+0.5)
+            local byRule,order={},{}
+            for j=1,ATTACHMENTS_MAX_RECEIVE or 16 do
                 local name,id,_,count=GetInboxItem(i,j)
                 if name and id and count and count>0 then
                     local rule
                     if name:lower()==r.unit:lower() then rule=0 end
                     for k,s in ipairs(r.rules or {}) do if s.unit:lower()==name:lower() then rule=k end end
                     if rule then
-                        local base=sender..":"..id..":"..count
-                        seen[base]=(seen[base] or 0)+1
-                        local token=base..":"..seen[base]
-                        results[#results+1]={sender=sender,id=id,unit=name,count=count,rule=rule,key=token,group=base,inbox=i,slot=j,prior=prior[base] or 0}
+                        local row=byRule[rule]
+                        if not row then
+                            row={sender=sender,id=id,unit=name,count=0,stacks=0,rule=rule,inbox=i,expires=expires}
+                            byRule[rule]=row
+                            order[#order+1]=row
+                        end
+                        row.count,row.stacks=row.count+count,row.stacks+1
                     end
                 end
             end
+            for _,row in ipairs(order) do
+                row.key=mailToken(sender,row.rule,expires,row.count)
+                results[#results+1]=row
+            end
         end
     end
-    for _,row in ipairs(results) do row.similar=seen[row.group] end
-    return results,"Exact item names only. Review similar deliveries against your records."
+    -- Pair each credited letter with at most one visible letter: the closest
+    -- in time that holds no more than was credited.
+    local credited=creditedMails(r)
+    for _,row in ipairs(results) do
+        local best,gap
+        for _,c in ipairs(credited[row.sender..":"..row.rule] or {}) do
+            local offset=row.expires-c.expires
+            local d=math.abs(offset)
+            -- A letter that sat next to the credited one when it was credited
+            -- is a different letter, even once the credited one is taken.
+            local neighbour=false
+            for _,o in ipairs(c.near) do
+                if math.abs(offset-o)<d then neighbour=true end
+            end
+            if not c.used and not neighbour and d<=MAIL_SLACK and row.count<=c.count and (not gap or d<gap) then best,gap=c,d end
+        end
+        if best then best.used,row.done=true,true end
+    end
+    return results,"Exact item names only. Each row is one letter."
+end
+
+-- Credit one scanned letter. Remember where nearby letters from the same
+-- sender sat, so they are never mistaken for this one in a later scan.
+function G.creditMail(r,row,list)
+    local ok,err,name=G.post(r,row.sender,row.count,0,nil,row.rule,row.key)
+    if not ok then return nil,err end
+    local near={}
+    for _,other in ipairs(list) do
+        if other~=row and other.sender==row.sender and other.rule==row.rule
+            and math.abs(other.expires-row.expires)<=2*MAIL_SLACK then
+            near[#near+1]=other.expires-row.expires
+        end
+    end
+    if #near>0 then r.imported[row.key]=near end
+    return true,nil,name
 end
 
 function G.export(r)
