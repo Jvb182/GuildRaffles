@@ -31,7 +31,7 @@ G.helpTopics={
         {"After the draw","Results lists each winner, the winning number and whether the prize was delivered. When your prize arrives, choose Confirm receipt while the host is online."},
     }},
     {id="setup",title="Host: set up",who="Hosts",blocks={
-        {"Create a draft","Choose New raffle, name it, then set the entry item and how many make one ticket. Drafts are private. Nothing is shared until you open entries."},
+        {"Create a draft","Choose New raffle, name it, then set the entry item and how many make one ticket. Drafts stay private until you open entries. You can have several live raffles at once."},
         {"Add prizes","In Prizes choose Add prize. Pick an item with Search bags, drop one on the slot, or type an item ID. Add more items to make a bundle for a single winner. Items stay in your bags."},
         {"Settings","Setup is one page with one Save settings button. On the left, name the raffle and list up to six materials with how many make a ticket. On the right, pick Repeat wins or One win each, and how players hand items in. These lock when the raffle starts."},
         {"Timing (optional)","Opens: When I start, or At a set time with Today or Tomorrow and a clock time in your local time. You must be online then. Pauses: Never, or After a time in hours and minutes. Save settings saves the timing too."},
@@ -45,10 +45,10 @@ G.helpTopics={
         {"Pause and close","Pause stops ticket changes while you check things. Review entries lists unused tickets and empty prizes. Close entries locks entries so no tickets can change, then a Results tab appears where you draw."},
     }},
     {id="finish",title="Host: draw and deliver",who="Hosts",blocks={
-        {"Draw winners","Results lists every prize. Choose Draw winner for one, or Draw all. Prizes with no tickets are skipped. A prize with only one player goes to them."},
+        {"Draw winners","Results lists every prize. Choose Draw winner for one, or Draw all. Empty prizes are skipped. Finish the current roll or Draw all before drawing in another raffle."},
         {"Tell the guild","Announce winners writes the results for you to copy and paste into guild chat yourself. More, then Copy report, gives you text to share anywhere else."},
         {"Deliver prizes","Open any mailbox and Guild Raffles lists what you still owe. Fill in adds the winner and a subject; attach the items and press Send. Once everything in a prize is mailed, it's marked delivered. For trades or gold, choose Mark delivered."},
-        {"Your next raffle","More, then Copy raffle, starts a new draft with the same prizes and rates and no players."},
+        {"Run another raffle","Use New raffle or More, then Copy raffle. Give each board a distinct name. Each has its own tickets, timer and winners."},
     }},
     {id="fix",title="Troubleshooting",who="Everyone",blocks={
         {"I can't see the raffle","The host has to be online with Guild Raffles. Choose Refresh on the raffle list. Check that you both run the same version and Guild sync is on in Settings."},

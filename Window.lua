@@ -303,7 +303,7 @@ local function lobby()
             label(57,y+3,G.pastOnly and 348 or 470,25,r.title,15)
             local count=#r.bundles
             label(57,y+28,G.pastOnly and 348 or 470,20,(host and "Hosted by you" or "Host  "..G.short(r.host)).."   /   "..count..(count==1 and " prize" or " prizes"),12,muted)
-            if G.pastOnly and not host and key~=G.db.hosted and key~=G.db.finalKey and not G.inheritedDraft(key) and not (G.pending and G.pending.key==key) then
+            if G.pastOnly and not host and not G.inheritedDraft(key) and not G.pendingByKey[key] then
                 confirm("forget"..key,"Remove",413,y+9,115,function()
                     if G.db.boards[key]~=r or (r.phase~="done" and r.phase~="cancelled") then return G.notice("Board changed. Review it again.") end
                     for i,v in ipairs(G.db.order) do if v==key then table.remove(G.db.order,i); break end end
@@ -531,10 +531,9 @@ local function boardHeader(r)
         if r.demo then label(600,144,200,30,"Practice raffle",13,gold,"RIGHT")
         else label(699,144,101,30,status,12,muted,"RIGHT") end
         button(804,143,90,32,host and "Sync" or "Refresh",function()
-            if r.host == G.me and G.db.hosted ~= G.key(r) then return G.notice("Archived raffle. Open Past raffles and choose Ask hosts for older raffles.") end
-            if r.host == G.me then G.publish(); G.notice("Sync updates Guild Raffles users. It does not post in guild chat.")
+            if r.host == G.me then G.publish(r); G.notice("Sync updates Guild Raffles users. It does not post in guild chat.")
             elseif r.demo then G.notice("Demo raffle. Nothing to refresh, and nothing is sent.")
-            else G.notice("Requested the latest board from the host."); G.discover() end
+            else G.notice("Requested the latest board from the host."); G.refreshBoard(r) end
         end)
     end
 end
@@ -570,16 +569,16 @@ local function bidControls(r,total)
     local name=G.actor(r)
     local person=r.people[name]
     local stalled=G.unverified[G.key(r)]
-    local waiting=not G.host(r) and G.pending
+    local waiting=G.pendingByKey[G.key(r)]
     if stalled or waiting or not G.accepting(r) or not person or select(2,G.balance(r,name))==0 then
         local needed=r.rate-(person and person.donated or 0)
         local msg,caption,action=needed.." "..r.unit.." needed for your first ticket. "..G.handInText(r)..".","How to earn",function() tab("Tickets") end
         if r.demo then msg="No tickets for you in this practice raffle. No items are needed." end
         if stalled then
             msg,caption="Delivery uncertain. Check with the host before trying again.","Refresh entries"
-            action=function() G.discover(); G.notice("Waiting for a fresh copy of the entries from the host.") end
+            action=function() G.refreshBoard(r); G.notice("Waiting for a fresh copy of the entries from the host.") end
         elseif waiting then
-            msg,caption,action=waiting.key==G.key(r) and "Entry sent. The list below shows confirmed tickets only." or "Another raffle entry is waiting for confirmation.","Waiting for host…",nil
+            msg,caption,action="Entry sent. The list below shows confirmed tickets only.","Waiting for host…",nil
         elseif not G.accepting(r) then
             msg,caption,action="Placement paused. Review confirmed tickets in Entries.","View entries",function() G.checkLedger(name) end
         elseif G.host(r) and not G.proxy then
@@ -1399,7 +1398,6 @@ function G.discardDraft(r)
     if r.sourceKey and G.inheritedDraft(r.sourceKey)==r then G.db.accepted[r.sourceKey]=nil end
     local key = G.key(r)
     G.db.boards[key]=nil
-    if G.db.hosted==key then G.db.hosted=nil end
     if G.db.forms then G.db.forms[key]=nil end
     for i,value in ipairs(G.db.order) do
         if value == key then table.remove(G.db.order,i); break end
@@ -1759,7 +1757,7 @@ function G.nextStep(r)
     if G.proxy then return "Placing for "..G.short(G.proxy).." • Choose Save tickets to apply edits.    * Placed by the host" end
     if not G.accepting(r) then return "Paused • You can review confirmed tickets while placement is paused." end
     if G.unverified[G.key(r)] then return "Next: refresh entries and check confirmed totals before saving again." end
-    if G.pending then return "Waiting for host confirmation. Only confirmed tickets count." end
+    if G.pendingByKey[G.key(r)] then return "Waiting for host confirmation. Only confirmed tickets count." end
     local _,earned=G.balance(r,G.me)
     if earned==0 then
         if G.host(r) then return "Next: record your own entry in Entries to earn tickets." end

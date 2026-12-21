@@ -110,16 +110,17 @@ function G.helpPage()
             if inverse then on=not on end
             btn(704,y+22,164,(k=="mail" and "Mail" or k=="mute" and "Reminders" or k=="hide" and "Gift" or k=="offline" and "Sync" or "Startup").." • "..toggle(on),function()
                 if k=="offline" and not G.prefs.offline then
-                    local hosted=G.db.boards[G.db.hosted]
-                    if hosted and (hosted.phase=="open" or hosted.phase=="locked" or G.db.finalKey) then
-                        return G.notice("Finish the current raffle or transfer hosting before going offline.")
+                    for key,board in pairs(G.db.boards) do
+                        if G.liveHosted(board) or G.db.finals[key] then
+                            return G.notice("Finish or transfer all live raffles and sync results before going offline.")
+                        end
                     end
-                    if G.pending then return G.notice("Wait for your entry confirmation first.") end
+                    if next(G.pendingByKey) then return G.notice("Wait for your entry confirmations first.") end
                     G.resetNetwork()
                 end
                 G.prefs[k]=not G.prefs[k]
                 if k=="hide" and G.minimapButton then G.minimapButton:SetShown(not G.prefs.hide) end
-                if k=="offline" and not G.prefs.offline then G.publish() end
+                if k=="offline" and not G.prefs.offline then G.publishAll() end
                 G.notice(name.." updated for this character.")
                 G.render()
             end,on and "gold" or "active")
@@ -197,7 +198,8 @@ local function tickets(r)
     G.plan(r,name)
     local stalled=G.unverified[G.key(r)]
     local reducing=G.canReduce(r,name)
-    local enabled=(G.accepting(r) or reducing) and not G.pending and not stalled
+    local pending=G.pendingByKey[G.key(r)]
+    local enabled=(G.accepting(r) or reducing) and not pending and not stalled
     local first=page("plan",#r.bundles,6,755,264)
     line(46,237,815,reducing and "Paused • Reduce placements only. Save, then return to the correction." or enabled and "Type a total for each prize. Odds update as you type. Nothing counts until you save."
         or "These are confirmed totals. Choose a prize to see its items and entries.",muted)
@@ -246,7 +248,7 @@ local function tickets(r)
             end
             return
         end
-        summary:SetText(stalled and "Unconfirmed. Refresh while the host is online." or not enabled and (G.pending and "Waiting for host confirmation…" or r.phase=="done" and ""
+        summary:SetText(stalled and "Unconfirmed. Refresh while the host is online." or not enabled and (pending and "Waiting for host confirmation…" or r.phase=="done" and ""
             or r.phase=="locked" and "Entries are closed. The host is drawing winners." or r.phase=="cancelled" and "The host cancelled this raffle."
             or r.phase=="draft" and "Tickets can be placed once the raffle starts."
             or "Entries are paused. Tickets can't change right now.") or
@@ -591,7 +593,7 @@ local function review(r)
     for _,n in ipairs(names) do
         local left,_,used=G.balance(r,n)
         unspent,total=unspent+left,total+used
-        local peer=G.peers[n]
+        local peer=G.peersFor(r)[n]
         if n==G.me or (peer and peer.id==r.id and peer.rev==r.rev and peer.state=="seen") then seen=seen+1 end
     end
     for i in ipairs(r.bundles) do if select(2,G.entries(r,i))==0 then empty=empty+1 end end
@@ -608,7 +610,7 @@ local function review(r)
         if n then
             local y=274+(j-1)*32
             local left,_,used=G.balance(r,n)
-            local peer=G.peers[n]
+            local peer=G.peersFor(r)[n]
             local state=n==G.me and "You" or (G.regional and not n:find(" ") and "Saved as typed" or "Not heard from yet")
             if peer and peer.id==r.id and peer.window==(r.window or 0) then
                 state=(peer.state=="pending" and "Saving tickets" or peer.rev==r.rev and "Up to date" or "Has an older copy").."  •  "..math.floor(GetTime()-peer.time).."s ago"
@@ -737,7 +739,7 @@ local function results(r)
             if not winner and r.phase=="locked" and n>0 then
                 line(537,y,146,G.countLabel(n,"ticket"),lilac)
                 if G.host(r) then
-                    btn(690,y,178,"Draw winner",not r.pendingRoll and not G.runningDraw and function() G.index=i; G.draw(r,i) end or nil,"gold")
+                    btn(690,y,178,"Draw winner",not r.pendingRoll and G.runningDraw~=r and function() G.index=i; G.draw(r,i) end or nil,"gold")
                 end
             end
             if winner then
@@ -812,13 +814,13 @@ local function draw(r)
     elseif b.roll then confirm("redraw"..i,"Reset result",670,307,199,function() G.redraw(r,i) end,"red")
     elseif select(2,G.entries(r,i))==0 then btn(670,307,199,"No eligible tickets")
     else btn(670,307,199,"Draw winner",function() G.draw(r,i) end,"gold") end
-    local req=G.late
-    if req and req.board==r and not G.rolling then
+    local req=G.missedRolls[r]
+    if req and not G.rolling and not G.runningDraw then
         note(46,413,765,53,"Missed roll for prize #"..req.index..". Check your system chat. Enter the witnessed roll (1–"..req.total.."). This result will be labeled Manual.")
         input(46,488,180,"manual","",6,true)
         confirm("recover","Record manual roll",244,488,248,function()
             local value=G.number(G.aux.manual,req.total)
-            if req~=G.late or G.rolling or not value or value<1 then return G.notice("Check the pending roll and number.") end
+            if req~=G.missedRolls[r] or G.rolling or not value or value<1 then return G.notice("Check the pending roll and number.") end
             G.aux.manual=nil
             G.applyRoll(r,req.index,value,true)
         end)

@@ -185,9 +185,10 @@ local sending, dirty, nextPublish, serial = nil, false, 0, 0
 local inbox, lastRequest = {}, -10
 function G.resetNetwork()
     sending, dirty, nextPublish = nil, false, 0
-    G.outbox,G.peers,G.probes,G.nextProbe={}, {}, {}, nil
+    G.outbox,G.peers,G.probes,G.nextProbe={}, {}, {}, {}
+    G.pendingByKey={}
     G.observed,G.unverified={},{}
-    G.runningDraw,G.late=nil,nil
+    G.runningDraw,G.missedRolls=nil,{}
     inbox, lastRequest = {}, -10
 end
 local function send(message)
@@ -195,6 +196,18 @@ local function send(message)
     if #prefix+2+#G.guildID+#message>255 then return false end
     local ok, code = pcall(C_ChatInfo.SendAddonMessage, prefix, G.guildID .. ":" .. message, "GUILD")
     return ok and (code == nil or code == true or code == 0)
+end
+
+-- An explicit refresh also asks for this ID in case the player missed
+-- its final snapshot and a different raffle has since finished. Older
+-- hosts ignore this optional request and still respond to ordinary Q.
+function G.refreshBoard(r)
+    if not G.guild() or r.demo or G.host(r) or G.db.boards[G.key(r)]~=r then return end
+    local key=G.key(r)
+    if GetTime()<(G.nextProbe[key] or 0) then return end
+    G.nextProbe[key]=GetTime()+3
+    G.discover()
+    send("Q^"..r.host.."^"..r.id)
 end
 
 function G.discover()
@@ -205,12 +218,20 @@ function G.discover()
 end
 
 function G.publish(r)
-    r=r or G.db.boards[G.db.hosted]
-    if not r or r.host~=G.me or r.phase=="draft" then return end
+    if not r or r.host~=G.me or r.phase=="draft" or G.db.boards[G.key(r)]~=r then return end
     local key=G.key(r)
     for _,k in ipairs(G.outbox) do if k==key then return end end
     table.insert(G.outbox,key)
     dirty=true
+end
+
+-- Send whole snapshots in sequence. Older clients assemble one per sender.
+function G.publishAll()
+    for _,key in ipairs(G.db.order) do
+        local r=G.db.boards[key]
+        if G.liveHosted(r) or G.db.finals[key] then G.publish(r) end
+    end
+    G.publish(G.db.boards[G.db.latestResult])
 end
 
 function G.confirmDelivery(r,i)
@@ -226,16 +247,17 @@ local receipt
 function G.submitPlan(r,plan)
     if r.demo then return G.demoSave(r,plan) end
     if not G.guild() or G.db.boards[G.key(r)]~=r or not G.accepting(r) then return G.notice("Refresh the current guild board first.") end
-    if G.pending then return G.notice("Waiting for the host to confirm your previous entry.") end
-    if G.unverified[G.key(r)] then
-        G.discover()
+    local key=G.key(r)
+    if G.pendingByKey[key] then return G.notice("Waiting for the host to confirm your previous entry.") end
+    if G.unverified[key] then
+        G.refreshBoard(r)
         return G.notice("Waiting for a fresh copy of the entries. Verify confirmed totals before trying again.")
     end
     local p=r.people[G.me]
     if not p then return G.notice("Ask the host to credit your tickets first.") end
     local message=table.concat({"V",r.host,r.id,p.seq,r.window or 0,table.concat(plan,",")},"^")
     if not send(message) then return G.notice("Could not send your entries. Try Refresh.") end
-    G.pending={key=G.key(r),host=r.host,seq=p.seq,window=r.window or 0,plan=plan,untilTime=GetTime()+18,deadline=GetTime()+240}
+    G.pendingByKey[key]={host=r.host,seq=p.seq,window=r.window or 0,plan=plan,untilTime=GetTime()+18,deadline=GetTime()+240}
     receipt(r)
     G.notice("Waiting for host confirmation…")
 end
@@ -259,12 +281,19 @@ end
 
 receipt=function(r)
     if r.demo or not r.people[G.me] or r.phase~="open" then return end
-    local pending=G.accepting(r) and G.pending and G.pending.window==(r.window or 0) and G.pending.key==G.key(r) and r.people[G.me].seq<=G.pending.seq
+    local request=G.pendingByKey[G.key(r)]
+    local pending=G.accepting(r) and request and request.window==(r.window or 0) and r.people[G.me].seq<=request.seq
     send(table.concat({"A",r.host,r.id,r.rev,G.protocol,pending and "pending" or "seen",r.window or 0,r.people[G.me].seq},"^"))
 end
 
+function G.peersFor(r)
+    local key=G.key(r)
+    G.peers[key]=G.peers[key] or {}
+    return G.peers[key]
+end
+
 function G.isPending(r,name)
-    local peer,p=G.peers[name],r.people[name]
+    local peer,p=G.peersFor(r)[name],r.people[name]
     return peer and p and peer.id==r.id and peer.state=="pending" and
         peer.window==(r.window or 0) and peer.seq==p.seq and G.accepting(r)
 end
@@ -279,10 +308,12 @@ end
 
 function G.checkSync(r)
     if r.host~=G.me or r.phase~="open" then return end
-    if GetTime()<(G.nextProbe or 0) then return G.notice("Wait a few seconds before checking again.") end
+    local key=G.key(r)
+    if GetTime()<(G.nextProbe[key] or 0) then return G.notice("Wait a few seconds before checking again.") end
     if send("K^"..r.id) then
-        G.nextProbe=GetTime()+10
-        for n in pairs(G.peers) do if not G.isPending(r,n) then G.peers[n]=nil end end
+        G.nextProbe[key]=GetTime()+10
+        local peers=G.peersFor(r)
+        for n in pairs(peers) do if not G.isPending(r,n) then peers[n]=nil end end
         G.notice("Checking which players have the latest board. No reply may just mean they're offline.")
         G.render()
     else G.notice("Sync unavailable. Reconnect and try again.") end
@@ -341,25 +372,26 @@ local function receiveBoard(sender, packed)
         G.notice("Reminder • You have tickets left on "..board.title..".")
         if not G.visible() then print("Guild Raffles • Tickets remaining on "..board.title..". Use /guildraffles list.") end
     end
-    if board.phase=="open" and board.people[G.me] and (not old or not old.people[G.me] or old.phase~="open" or old.reminder~=board.reminder or board.paused~=old.paused or (old.window or 0)~=board.window or (G.pending and G.pending.key==key)) then
+    if board.phase=="open" and board.people[G.me] and (not old or not old.people[G.me] or old.phase~="open" or old.reminder~=board.reminder or board.paused~=old.paused or (old.window or 0)~=board.window or G.pendingByKey[key]) then
         receipt(board)
     end
-    local pending = G.pending
-    if pending and pending.key == key then
+    local pending = G.pendingByKey[key]
+    if pending then
         local p = board.people[G.me]
         if p and p.seq > pending.seq then
-            G.pending = nil
+            G.pendingByKey[key] = nil
             local same=true
             for i,n in ipairs(pending.plan) do if (p.bids[i] or 0)~=n then same=false end end
             if same then
                 if G.current==key then G.notice("Entry confirmed by " .. G.short(sender) .. ".",true) end
-            else G.notice("The host changed your entry. Check Entries.") end
+            elseif G.current==key then G.notice("The host changed your entry. Check Entries.") end
         elseif not p or not G.accepting(board) or board.window~=pending.window then
-            G.pending = nil
-            if G.current==key then G.amounts={} end
-            G.notice(board.phase=="open" and "Placement not confirmed. Review your confirmed totals in My tickets." or "Entries closed. Check the final entries.")
+            G.pendingByKey[key] = nil
+            if G.current==key then
+                G.amounts={}
+                G.notice(board.phase=="open" and "Placement not confirmed. Review your confirmed totals in My tickets." or "Entries closed. Check the final entries.")
+            end
         end
-        if not G.pending and G.current and G.current ~= key then G.render() end
     end
     if G.current == key or not G.current then G.render() end
 end
@@ -373,9 +405,10 @@ function G.receive(tag, text, channel, sender)
     text = text:sub(#scope+1)
     sender = G.identity(sender)
     if not sender or sender == G.me then return end
-    local hosted = G.db.boards[G.db.hosted]
-    if text == "Q" then
-        if hosted and hosted.phase ~= "draft" then G.publish() end
+    if text == "Q" then return G.publishAll() end
+    if text:sub(1,2)=="Q^" then
+        local host,id=text:match("^Q%^([^%^]+)%^(%d+)$")
+        if host==G.me then G.publish(G.db.boards[G.me..":"..id]) end
         return
     end
     if text:sub(1,2)=="D^" then
@@ -398,7 +431,7 @@ function G.receive(tag, text, channel, sender)
         if #a~=4 or a[2]~=G.me then return end
         local r=G.db.boards[G.me..":"..a[3]]
         if not r or r.host~=G.me then return end
-        if r==hosted and r.phase=="open" and r.offer==sender and r.rev==G.number(a[4],99999999) then
+        if r.phase=="open" and r.offer==sender and r.rev==G.number(a[4],99999999) then
             r.handoff,r.offer,r.phase=sender,nil,"cancelled"
             G.audit(r,"Transfer accepted by "..sender)
             if G.board()==r then G.page,G.sub="Results",nil end
@@ -409,9 +442,10 @@ function G.receive(tag, text, channel, sender)
         return
     end
     if text:sub(1,2)=="K^" then
-        local r=G.db.boards[sender..":"..text:sub(3)]
-        if r and r.host==sender and GetTime()>=(G.probes[sender] or 0) then
-            G.probes[sender]=GetTime()+8
+        local key=sender..":"..text:sub(3)
+        local r=G.db.boards[key]
+        if r and r.host==sender and GetTime()>=(G.probes[key] or 0) then
+            G.probes[key]=GetTime()+8
             receipt(r)
         end
         return
@@ -430,27 +464,30 @@ function G.receive(tag, text, channel, sender)
     end
     if text:match("^[AVC]%^") then
         local a=fields(text,"^")
-        if not hosted or hosted.phase~="open" then return end
-        if a[1]=="A" and #a==8 and a[2]==G.me and a[3]==hosted.id and hosted.people[sender] and a[5]==G.protocol then
+        if a[2]~=G.me or not a[3] then return end
+        local hosted=G.db.boards[G.me..":"..a[3]]
+        if not hosted or not G.host(hosted) or hosted.phase~="open" then return end
+        local peers=G.peersFor(hosted)
+        if a[1]=="A" and #a==8 and hosted.people[sender] and a[5]==G.protocol then
             local revision=G.number(a[4],hosted.rev)
             local window,seq=G.number(a[7],99999999),G.number(a[8],99999999)
             if revision and window==(hosted.window or 0) and seq==hosted.people[sender].seq
-                and (not G.peers[sender] or G.peers[sender].rev<=revision) then
-                G.peers[sender]={id=hosted.id,rev=revision,time=GetTime(),window=window,seq=seq,
+                and (not peers[sender] or peers[sender].rev<=revision) then
+                peers[sender]={id=hosted.id,rev=revision,time=GetTime(),window=window,seq=seq,
                     state=a[6]=="pending" and G.accepting(hosted) and "pending" or "seen"}
                 if G.board()==hosted and G.sub=="Review" then
-                    if G.peers[sender].state=="pending" then G.confirm=nil; G.notice("Entry pending for "..sender..". Wait for confirmation.") end
+                    if peers[sender].state=="pending" then G.confirm=nil; G.notice("Entry pending for "..sender..". Wait for confirmation.") end
                     G.render()
                 end
             end
-        elseif a[1]=="V" and #a==6 and a[2]==G.me and a[3]==hosted.id then
+        elseif a[1]=="V" and #a==6 then
             if G.number(a[5],99999999)~=(hosted.window or 0) then return G.publish(hosted) end
             local values=fields(a[6],",")
             local ok=G.allocate(hosted,sender,values,G.number(a[4],99999999),false)
-            if ok then G.peers[sender]=nil; G.changed(hosted) else G.publish() end
-        elseif a[1]=="C" and #a==7 and a[2]==G.me and hosted.assistant==sender and hosted.id==a[3] and
+            if ok then peers[sender]=nil; G.changed(hosted) else G.publish(hosted) end
+        elseif a[1]=="C" and #a==7 and hosted.assistant==sender and
             G.number(a[4],99999999)==hosted.rev and G.accepting(hosted) then
-            if G.post(hosted,a[5],a[6],a[7],nil,0,nil,sender) then G.changed(hosted) else G.publish() end
+            if G.post(hosted,a[5],a[6],a[7],nil,0,nil,sender) then G.changed(hosted) else G.publish(hosted) end
         end
         return
     end
@@ -469,9 +506,10 @@ function G.receive(tag, text, channel, sender)
     packet.parts[part] = chunk
     packet.left = packet.left - 1
     -- A large snapshot can take over a minute, even without retries.
-    local pending = G.pending
-    if pending and pending.host == sender then
-        pending.untilTime = math.min(pending.deadline, GetTime()+18)
+    for _,pending in pairs(G.pendingByKey) do
+        if pending.host==sender then
+            pending.untilTime=math.min(pending.deadline,GetTime()+18)
+        end
     end
     if packet.left == 0 then
         inbox[sender] = nil
@@ -500,15 +538,19 @@ function G.networkTick()
     for sender, packet in pairs(inbox) do
         if now > packet.expires then inbox[sender] = nil end
     end
-    if G.pending and now > G.pending.untilTime then
-        if G.current==G.pending.key then G.amounts={} end
-        local board=G.db.boards[G.pending.key]
-        G.unverified[G.pending.key]=true
-        G.pending = nil
-        if board then receipt(board) end
-        G.notice("Entry unconfirmed. Refresh and check Entries before trying again.")
-        G.render()
-        G.discover()
+    for key,pending in pairs(G.pendingByKey) do
+        if now > pending.untilTime then
+            local board=G.db.boards[key]
+            G.unverified[key]=true
+            G.pendingByKey[key]=nil
+            if board then receipt(board) end
+            if G.current==key then
+                G.amounts={}
+                G.notice("Entry unconfirmed. Refresh and check Entries before trying again.")
+                G.render()
+            end
+            G.discover()
+        end
     end
     if not (dirty or sending) or not G.db or not G.guild() then return end
     if dirty and not sending and now >= nextPublish then
@@ -530,9 +572,8 @@ function G.networkTick()
     if send(message) then
         sending.i, sending.failures = i + 1, 0
         if i == sending.count then
-            if (sending.phase=="done" or sending.phase=="cancelled") and G.db.finalKey==G.key(sending.board) and sending.board.rev==sending.rev then
-                G.db.finalKey = nil
-                if G.page=="Create" then G.notice("Final entries sent. You can create the next draft.") end
+            if (sending.phase=="done" or sending.phase=="cancelled") and sending.board.rev==sending.rev then
+                G.db.finals[G.key(sending.board)]=nil
             end
             if sending.phase=="locked" and sending.board.rev==sending.rev and sending.board.phase=="locked" and sending.generation==(sending.board.round or 0) and not G.sharedLock[sending.board] then
                 G.sharedLock[sending.board] = true
