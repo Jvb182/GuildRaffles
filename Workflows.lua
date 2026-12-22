@@ -616,9 +616,63 @@ function G.matchMail(r,results)
         return a.inbox<b.inbox
     end)
     for _,row in ipairs(order) do assign(row,{}) end
+    -- Two rows are interchangeable when they give the same tickets to the same
+    -- player and the scan cannot tell them apart. Which of them a credit is
+    -- paired with does not matter. Between any other rows it does: if a credit
+    -- could belong to a different letter, the host must decide.
+    local function interchangeable(a,b)
+        if a.sender~=b.sender or a.rule~=b.rule or a.count~=b.count or #a.stacks~=#b.stacks
+            or math.abs(a.expires-b.expires)>MAIL_JITTER then return false end
+        for i,n in ipairs(a.stacks) do if b.stacks[i]~=n then return false end end
+        return true
+    end
+    -- Most rows that can be paired at once, leaving out the rows in `skip`.
+    local function pairable(skip)
+        local owner,size={},0
+        local function try(row,seen)
+            for _,edge in ipairs(row.matches) do
+                local c=edge.credit
+                if not seen[c] then
+                    seen[c]=true
+                    if not owner[c] or try(owner[c],seen) then owner[c]=row; return true end
+                end
+            end
+        end
+        for _,row in ipairs(order) do
+            if not skip[row] and try(row,{}) then size=size+1 end
+        end
+        return size
+    end
+    -- A group of interchangeable rows is settled when every best pairing gives
+    -- it as many credits as this one. Otherwise a credit could belong to a
+    -- different letter, and the host must decide.
+    local best,unsettled,grouped=pairable({}),{},{}
+    for _,row in ipairs(order) do
+        if not grouped[row] then
+            local group,paired={},0
+            for _,other in ipairs(order) do
+                if not grouped[other] and interchangeable(row,other) then
+                    grouped[other]=true
+                    group[#group+1]=other
+                    if other.match then paired=paired+1 end
+                end
+            end
+            if paired>0 then
+                local skip,kept={},0
+                for _,other in ipairs(group) do
+                    if kept<paired-1 then kept=kept+1 else skip[other]=true end
+                end
+                if pairable(skip)==best then
+                    for _,other in ipairs(group) do unsettled[other]=true end
+                end
+            end
+        end
+    end
     for _,row in ipairs(order) do
         local edge=row.match or row.matches[1]
-        if row.match then
+        if row.match and unsettled[row] then
+            row.review="Another letter could match the same credit. Check whether this one was counted."
+        elseif row.match then
             local visible=0
             for _,other in ipairs(results) do
                 if other.sender==row.sender and other.rule==row.rule and
@@ -634,6 +688,14 @@ function G.matchMail(r,results)
             else row.done,row.review=true,nil end
         elseif edge.gap==0 or edge.credit.row.match.gap~=0 or edge.similar==0 then
             row.review="Another credit could match this letter."
+        else
+            -- Its possible credits went to other rows. Leave Credit only when
+            -- each went to a row it is interchangeable with.
+            for _,e in ipairs(row.matches) do
+                if not e.credit.row or not interchangeable(row,e.credit.row) then
+                    row.review="Another credit could match this letter."
+                end
+            end
         end
     end
     for _,row in ipairs(results) do row.matches,row.match=nil,nil end

@@ -3151,3 +3151,183 @@ do
     assert(not first.bundles[1].delivered and second.bundles[1].delivered)
     print("PASS duplicate prize and winner across boards need a clear mail match")
 end
+
+-- Randomized mail preview check. Letters arrive, are scanned, credited,
+-- partly or fully collected, and time passes with rounding wobble.
+-- Letters from one sender with the same stacks, expiring within two seconds
+-- of each other, look the same to the addon and give the same tickets, so
+-- which of them is marked does not matter, only how many. After every scan,
+-- in each such group:
+--   * rows shown as Credited must not outnumber letters really credited
+--     (otherwise a donation is silently hidden)
+--   * rows offering a plain Credit must not outnumber uncounted letters
+--     (otherwise a donation can be counted twice)
+-- Rows sent to review are allowed either way: a careful host checks them.
+local function mailFuzz(seed,steps,report,realistic)
+    math.randomseed(seed)
+    local h=client("Spring Bloom")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    g.prefs.mail=true
+    local env=h.env
+    local letters,total,nextId={},0,0
+    local stats={scans=0,reviews=0,credits=0}
+    local log={}
+    env.MailFrame={IsShown=function() return true end}
+    env.GetInboxNumItems=function() return #letters end
+    env.GetInboxHeaderInfo=function(i)
+        local l=letters[i]
+        local days=(l.at-env.GetServerTime()+l.wobble)/86400
+        return nil,nil,l.sender,"",0,0,days,#l.items>0 and #l.items or nil,false,false
+    end
+    env.GetInboxItem=function(i,j)
+        local n=letters[i].items[j]
+        if n then return "Linen Cloth",2589,nil,n end
+    end
+    local senders={"Anise Seed","Cliff Pine"}
+    local sizes={20,20,20,12,7}
+    local function describe(msg)
+        local now=env.GetServerTime()
+        local lines={"seed "..seed..": "..msg}
+        for _,e in ipairs(log) do lines[#lines+1]="  "..e end
+        for _,l in ipairs(letters) do
+            lines[#lines+1]=("  letter #%d %s expires %+ds (wobble %.1f) stacks %s%s"):format(l.id,l.sender,
+                l.at-now-86400*30,l.wobble,table.concat(l.items,","),l.credited and " CREDITED" or "")
+        end
+        return table.concat(lines,"\n")
+    end
+    local function arrive()
+        nextId=nextId+1
+        local items={}
+        for k=1,math.random(1,4) do items[k]=sizes[math.random(#sizes)] end
+        -- Bunch letters in time so neighbours and equal seconds happen.
+        local at=env.GetServerTime()+86400*30+math.random(0,3)
+        table.insert(letters,1,{id=nextId,sender=senders[math.random(2)],at=at,wobble=0,items=items})
+        log[#log+1]="arrive #"..nextId
+    end
+    local function contents(l)
+        local stacks={}
+        for k,n in ipairs(l.items) do stacks[k]=n end
+        table.sort(stacks)
+        return l.sender.."|"..table.concat(stacks,",")
+    end
+    -- Chain letters with the same contents whose expiries are within 2 seconds.
+    local function groupLetters()
+        local byContents,keyOf={},{}
+        for _,l in ipairs(letters) do
+            local c=contents(l)
+            byContents[c]=byContents[c] or {}
+            table.insert(byContents[c],l)
+        end
+        for c,list in pairs(byContents) do
+            table.sort(list,function(a,b) return a.at<b.at end)
+            local n,last=0,nil
+            for _,l in ipairs(list) do
+                if not last or l.at-last>2 then n=n+1 end
+                keyOf[l]=c.."|"..n
+                last=l.at
+            end
+        end
+        return function(l) return keyOf[l] end
+    end
+    arrive()
+    for _=1,steps do
+        local roll=math.random(100)
+        if realistic and roll>20 then
+            h.AdvanceTime(math.random(1,3))
+            for _,l in ipairs(letters) do l.wobble=(math.random()-0.5)*1.8 end
+        end
+        if roll<=20 then arrive()
+        elseif roll<=35 and #letters>0 then
+            local i=math.random(#letters)
+            local l=letters[i]
+            if #l.items>1 and math.random(2)==1 then
+                table.remove(l.items,math.random(#l.items)); log[#log+1]="take a stack from #"..l.id
+            else table.remove(letters,i); log[#log+1]="collect #"..l.id end
+        elseif roll<=50 then
+            local dt=math.random(0,1)==0 and math.random(0,3) or math.random(0,120)
+            h.AdvanceTime(dt)
+            for _,l in ipairs(letters) do l.wobble=(math.random()-0.5)*1.8 end
+            log[#log+1]="wait "..dt.."s"
+        else
+            local list=g.mailRows(r)
+            stats.scans=stats.scans+1
+            local groups={}
+            local groupKey=groupLetters()
+            for _,l in ipairs(letters) do
+                local key=groupKey(l)
+                groups[key]=groups[key] or {letters={},done=0,plain=0,credited=0}
+                table.insert(groups[key].letters,l)
+                if l.credited then groups[key].credited=groups[key].credited+1 end
+            end
+            local offers={}
+            for _,row in ipairs(list) do
+                local gr=groups[groupKey(letters[row.inbox])]
+                if row.done then gr.done=gr.done+1
+                elseif row.review then stats.reviews=stats.reviews+1
+                else gr.plain=gr.plain+1 end
+                if not row.done then offers[#offers+1]=row end
+            end
+            for _,gr in pairs(groups) do
+                local id=gr.letters[1].id
+                if gr.done>gr.credited then return report("hidden",describe("letter #"..id.." shows Credited but was never credited")) end
+                if gr.plain>#gr.letters-gr.credited then return report("double",describe("letter #"..id.." offers Credit again after it was credited")) end
+            end
+            if #offers>0 then
+                local row=offers[math.random(#offers)]
+                local own=letters[row.inbox]
+                -- Credit lands on an uncounted letter of the same group if there is one.
+                local target=not own.credited and own or nil
+                for _,l in ipairs(groups[groupKey(own)].letters) do
+                    if not target and not l.credited then target=l end
+                end
+                -- A careful host confirms a review only when a matching letter is uncounted.
+                if target or not row.review then
+                    if g.creditMail(r,row,list,true) then
+                        target=target or own
+                        target.credited=true
+                        stats.credits=stats.credits+1
+                        total=total+row.count
+                        log[#log+1]="credit #"..target.id.." ("..row.count..")"..(row.review and " after review" or "")
+                    end
+                end
+            end
+        end
+    end
+    local sum=0
+    for _,p in pairs(r.people) do sum=sum+p.donated end
+    if sum~=total then return report("ledger",describe("ledger "..sum.." but credited letters hold "..total)) end
+    return stats
+end
+do
+    -- Letters arrive and are handled with no time between actions, which
+    -- crowds them together. No letter may ever be offered a plain Credit
+    -- again once it is counted. For a wider survey that also counts hidden
+    -- letters and uses realistic click timing, run: MAIL_SURVEY=1 lua5.1 tests/raffle.lua
+    local totals={scans=0,reviews=0,credits=0}
+    for seed=1,400 do
+        local stats=mailFuzz(seed,60,function(kind,text)
+            if kind~="hidden" then error(text,0) end
+            return {scans=0,reviews=0,credits=0}
+        end)
+        for k,v in pairs(stats) do totals[k]=totals[k]+v end
+    end
+    print("PASS 400 randomized mailbox runs never offer Credit twice: "..totals.credits.." credits, "..totals.reviews.." review rows")
+end
+
+if os.getenv("MAIL_SURVEY") then
+    for _,realistic in ipairs({false,true}) do
+        local counts,first={},{}
+        for seed=1,2000 do
+            mailFuzz(seed,60,function(kind,text)
+                counts[kind]=(counts[kind] or 0)+1
+                first[kind]=first[kind] or text
+                return {}
+            end,realistic)
+        end
+        print("SURVEY "..(realistic and "realistic timing" or "crowded timing").." over 2000 runs: "..
+            (counts.double or 0).." double, "..(counts.hidden or 0).." hidden, "..(counts.ledger or 0).." ledger")
+        for kind,text in pairs(first) do print("First "..kind..":\n"..text) end
+    end
+end
