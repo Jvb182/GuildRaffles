@@ -519,6 +519,7 @@ end
 -- Never silently decide a missing neighbour or an old per-stack credit.
 local MAIL_SLACK=10 -- seconds a credited letter's expiry may move between scans
 local MAIL_JITTER=2 -- seconds of rounding when telling two close letters apart
+local MAIL_DRIFT_REVIEW=86400 -- allow up to a day of cache drift for review only
 local function mailToken(sender,rule,expires,count)
     return "mail:"..sender..":"..rule..":"..expires..":"..count
 end
@@ -558,7 +559,14 @@ local function candidate(row,c)
     local offset=row.expires-c.expires
     local gap=math.abs(offset)
     if gap>MAIL_SLACK then
-        if row.seconds==c.seconds then row.review="Time left has not changed since a similar credit." end
+        if row.seconds==c.seconds then
+            row.review="Time left has not changed since a similar credit."
+        elseif gap<=MAIL_DRIFT_REVIEW and c.seconds and row.seconds and row.seconds<=c.seconds+MAIL_JITTER then
+            -- Forever can cache the countdown until the mailbox reopens.
+            -- Either scan can be stale. A changed expiry alone cannot tell
+            -- a fresh delivery from a refresh of the same stacks.
+            row.review="The mail timer shifted since a similar credit. This may be the same letter."
+        end
         return
     end
     local similar=0
@@ -615,10 +623,107 @@ function G.matchMail(r,results)
         if x.gap~=y.gap then return x.gap<y.gap end
         return a.inbox<b.inbox
     end)
-    for _,row in ipairs(order) do assign(row,{}) end
+    -- Hand out the best fits first across all rows: whole letters before
+    -- partial ones, then the closest expiry. Taking rows one at a time let
+    -- an earlier row take a later row's exact credit as its second choice.
+    local edges={}
+    for _,row in ipairs(order) do
+        for _,edge in ipairs(row.matches) do edges[#edges+1]={row=row,edge=edge} end
+    end
+    table.sort(edges,function(a,b)
+        if a.edge.extra~=b.edge.extra then return a.edge.extra<b.edge.extra end
+        if a.edge.gap~=b.edge.gap then return a.edge.gap<b.edge.gap end
+        if a.row.inbox~=b.row.inbox then return a.row.inbox<b.row.inbox end
+        return a.edge.credit.token<b.edge.credit.token
+    end)
+    for _,e in ipairs(edges) do
+        if not e.row.match and not e.edge.credit.row then
+            e.row.match,e.edge.credit.row=e.edge,e.row
+        end
+    end
+    for _,row in ipairs(order) do
+        if not row.match then assign(row,{}) end
+    end
+    -- Two rows are interchangeable when they give the same tickets to the same
+    -- player and the scan cannot tell them apart. Which of them a credit is
+    -- paired with does not matter. Between any other rows it does: if a credit
+    -- could belong to a different letter, the host must decide.
+    local function interchangeable(a,b)
+        if a.sender~=b.sender or a.rule~=b.rule or a.count~=b.count or #a.stacks~=#b.stacks
+            or math.abs(a.expires-b.expires)>MAIL_JITTER then return false end
+        for i,n in ipairs(a.stacks) do if b.stacks[i]~=n then return false end end
+        return true
+    end
+    -- Most rows that can be paired at once, leaving out the rows in `skip`.
+    local function pairable(skip)
+        local owner,size={},0
+        local function try(row,seen)
+            for _,edge in ipairs(row.matches) do
+                local c=edge.credit
+                if not seen[c] then
+                    seen[c]=true
+                    if not owner[c] or try(owner[c],seen) then owner[c]=row; return true end
+                end
+            end
+        end
+        for _,row in ipairs(order) do
+            if not skip[row] and try(row,{}) then size=size+1 end
+        end
+        return size
+    end
+    -- A group of interchangeable rows is settled when every best pairing gives
+    -- it as many credits as this one. Otherwise a credit could belong to a
+    -- different letter, and the host must decide.
+    local best,unsettled,grouped=pairable({}),{},{}
+    for _,row in ipairs(order) do
+        if not grouped[row] then
+            local group,paired={},0
+            for _,other in ipairs(order) do
+                if not grouped[other] and interchangeable(row,other) then
+                    grouped[other]=true
+                    group[#group+1]=other
+                    if other.match then paired=paired+1 end
+                end
+            end
+            -- Only a letter about as close as the paired one can contest its
+            -- credit. A credit saved from a letter a moment ago is that letter's.
+            local contested=false
+            for _,member in ipairs(group) do
+                local m=member.match
+                if m then
+                    for _,other in ipairs(order) do
+                        if not interchangeable(member,other) then
+                            for _,e in ipairs(other.matches) do
+                                if e.credit==m.credit and e.gap<=m.gap+MAIL_JITTER then
+                                    -- A letter recorded beside this one when it was
+                                    -- credited is that neighbour, not this letter.
+                                    local offset,known=other.expires-m.credit.expires,false
+                                    for _,n in ipairs(m.credit.near) do
+                                        if within(other.stacks,n.stacks) and math.abs(offset-n.offset)<=MAIL_JITTER then known=true end
+                                    end
+                                    if not known then contested=true end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if paired>0 and contested then
+                local skip,kept={},0
+                for _,other in ipairs(group) do
+                    if kept<paired-1 then kept=kept+1 else skip[other]=true end
+                end
+                if pairable(skip)==best then
+                    for _,other in ipairs(group) do unsettled[other]=true end
+                end
+            end
+        end
+    end
     for _,row in ipairs(order) do
         local edge=row.match or row.matches[1]
-        if row.match then
+        if row.match and unsettled[row] then
+            row.review="Another letter could match the same credit. Check whether this one was counted."
+        elseif row.match then
             local visible=0
             for _,other in ipairs(results) do
                 if other.sender==row.sender and other.rule==row.rule and
@@ -634,6 +739,14 @@ function G.matchMail(r,results)
             else row.done,row.review=true,nil end
         elseif edge.gap==0 or edge.credit.row.match.gap~=0 or edge.similar==0 then
             row.review="Another credit could match this letter."
+        else
+            -- Its possible credits went to other rows. Leave Credit only when
+            -- each went to a row it is interchangeable with.
+            for _,e in ipairs(row.matches) do
+                if not e.credit.row or not interchangeable(row,e.credit.row) then
+                    row.review="Another credit could match this letter."
+                end
+            end
         end
     end
     for _,row in ipairs(results) do row.matches,row.match=nil,nil end
