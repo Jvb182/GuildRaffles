@@ -519,6 +519,7 @@ end
 -- Never silently decide a missing neighbour or an old per-stack credit.
 local MAIL_SLACK=10 -- seconds a credited letter's expiry may move between scans
 local MAIL_JITTER=2 -- seconds of rounding when telling two close letters apart
+local MAIL_DRIFT_REVIEW=86400 -- allow up to a day of cache drift for review only
 local function mailToken(sender,rule,expires,count)
     return "mail:"..sender..":"..rule..":"..expires..":"..count
 end
@@ -558,7 +559,14 @@ local function candidate(row,c)
     local offset=row.expires-c.expires
     local gap=math.abs(offset)
     if gap>MAIL_SLACK then
-        if row.seconds==c.seconds then row.review="Time left has not changed since a similar credit." end
+        if row.seconds==c.seconds then
+            row.review="Time left has not changed since a similar credit."
+        elseif gap<=MAIL_DRIFT_REVIEW and c.seconds and row.seconds and row.seconds<=c.seconds+MAIL_JITTER then
+            -- Forever can cache the countdown until the mailbox reopens.
+            -- Either scan can be stale. A changed expiry alone cannot tell
+            -- a fresh delivery from a refresh of the same stacks.
+            row.review="The mail timer shifted since a similar credit. This may be the same letter."
+        end
         return
     end
     local similar=0

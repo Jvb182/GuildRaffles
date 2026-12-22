@@ -1502,6 +1502,48 @@ do
         assert(visibleText(h,"Review") and not visibleText(h,"Credit") and r.people[donor].donated==20)
         print("PASS a cached daysLeft value does not expose a normal duplicate Credit")
     end
+    do
+        -- Live Forever mailbox: the countdown was cached at credit time.
+        -- After reopening, 205 seconds had passed but the timer fell by 272.
+        local h,g,r,letters=setup()
+        r.unit,r.rate="Refreshing Spring Water",5
+        letters[1]={sender=donor,days=29,items={{r.unit,159,4}}}
+        h.click("Scan"); confirmAction(h,"Credit")
+        local expiry=g.aux.mail[1].expires
+        h.AdvanceTime(205)
+        letters[1].days=29-272/86400
+        h.click("Scan")
+        local row=g.aux.mail[1]
+        assert(row.expires==expiry-67)
+        assert(row.review and not row.done and visibleText(h,"Review") and not visibleText(h,"Credit"))
+        assert(not g.creditMail(r,row,g.aux.mail))
+        assert(r.people[donor].donated==4 and g.balance(r,donor)==0)
+        h.click("Review"); confirmAction(h,"Add separate delivery")
+        assert(r.people[donor].donated==8 and g.balance(r,donor)==1)
+        print("PASS a refreshed Spring Water timer requires explicit review before a separate credit")
+    end
+    do
+        local h,g,r,letters,letter=setup()
+        letter(0,2)
+        h.click("Scan"); confirmAction(h,"Credit")
+        -- The second scan can be stale too. The remaining stack still
+        -- belongs to the credited letter even though expiry moved forward.
+        table.remove(letters[1].items)
+        h.AdvanceTime(60)
+        letters[1].days=1-30/86400
+        local row=g.mailRows(r)[1]
+        assert(row.review and not row.done)
+        -- A longer lifetime beyond rounding, or different stack contents,
+        -- rules out the cached countdown for this receipt.
+        letters[1].days=1+3/86400
+        row=g.mailRows(r)[1]
+        assert(not row.review and not row.done)
+        letters[1].days=1-30/86400
+        letters[1].items[1][3]=7
+        row=g.mailRows(r)[1]
+        assert(not row.review and not row.done)
+        print("PASS forward timer drift reviews only plausible remaining stacks")
+    end
 end
 
 do
