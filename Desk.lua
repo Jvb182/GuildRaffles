@@ -360,16 +360,21 @@ end
 
 -- Materials are matched to mail by exact item name. Taking the name from a
 -- real item, by drag or Shift-click, avoids a typo that would match nothing.
-local function linkedName(id,link)
-    local n
-    for _,v in ipairs({id,link}) do
-        if type(v)=="number" then n=n or v
-        elseif type(v)=="string" then n=n or tonumber(v:match("|Hitem:(%d+)") or v:match("^item:(%d+)") or "") end
+local function itemID(value)
+    if type(value)=="number" then return value end
+    if type(value)=="string" then
+        return tonumber(value:match("|Hitem:(%d+)") or value:match("^item:(%d+)") or "")
     end
-    local name=n and n>0 and C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(n)
+end
+local function linkedName(id,link)
+    local n=itemID(id) or itemID(link)
+    if not n or n<=0 then return end
+    local name=C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(n)
+    -- The item can still be uncached. Only trust the label of that item link.
     if not name then
-        for _,v in ipairs({link,id}) do
-            if not name and type(v)=="string" then name=v:match("|h%[(.-)%]|h") end
+        local source=type(id)=="string" and id or link
+        if type(source)=="string" and itemID(source)==n then
+            name=source:match("|Hitem:[^|]+|h%[(.-)%]|h")
         end
     end
     name=name and G.clean(name)
@@ -466,6 +471,7 @@ local function draftSetup(r)
             d["unit"..k]=name
             box:SetText(name)
             update()
+            if G.confirm then redraw() end
             G.notice("Material set to "..name..". Choose Save settings to keep it.")
         end
         local function drop()
@@ -481,7 +487,10 @@ local function draftSetup(r)
         end
         box:SetScript("OnReceiveDrag",drop)
         box:SetScript("OnMouseDown",function(_,mouse) if mouse=="LeftButton" then drop() end end)
-        box.onLink=function(link) take(linkedName(nil,link)) end
+        box.onLink=function(link)
+            if issecretvalue and issecretvalue(link) then return end
+            if itemID(link) then take(linkedName(nil,link)) end
+        end
         G.linkTargets[#G.linkTargets+1]=box
         field(338,y,60,"rate"..k,1,6,true,d).afterEdit=update
         label(404,y,72,32,"per ticket",12,muted)
@@ -1026,17 +1035,23 @@ local function creditMail(r,index,reviewed)
     G.changed(r,"Credited "..row.count.." "..row.unit.." to "..name..". Check all materials before taking items.")
 end
 
--- Credit every row that offers a plain Credit, one letter at a time. Each
--- credit rechecks the rest, so a row that becomes uncertain is left for review.
+-- Freeze the confirmed set. Rematching may remove a candidate, never add one.
 local function creditAll(r)
     local list=freshMail(r)
     if not list then return end
-    local count,units,err=0,{},nil
+    local pending,letters,units={},{},{}
     for _,row in ipairs(list) do
+        if not row.done and not row.review then pending[#pending+1]=row end
+    end
+    local count,err=0,nil
+    for _,row in ipairs(pending) do
         if not row.done and not row.review then
             local saved,problem=G.creditMail(r,row,list)
             if not saved then err=problem; break end
-            count=count+1
+            if not letters[row.inbox] then
+                letters[row.inbox]=true
+                count=count+1
+            end
             units[row.unit]=(units[row.unit] or 0)+row.count
         end
     end
@@ -1046,8 +1061,10 @@ local function creditAll(r)
     for unit,n in pairs(units) do parts[#parts+1]=n.." "..unit end
     table.sort(parts)
     local left=0
-    for _,row in ipairs(list) do if not row.done then left=left+1 end end
-    G.changed(r,"Credited "..G.countLabel(count,"letter").." ("..table.concat(parts,", ").."). Undo reverses only the last one."
+    for _,row in ipairs(list) do
+        if row.review and not row.done and not row.matched then left=left+1 end
+    end
+    G.changed(r,"Credited "..G.countLabel(count,"letter").." ("..table.concat(parts,", ").."). Undo reverses only the last material row."
         ..(err and (" Stopped: "..err) or left>0 and (" "..G.countLabel(left,"row").." left to review.") or ""))
 end
 
@@ -1089,7 +1106,7 @@ local function mail(r)
     local offset=page("attachments",#(a.mail or {}),5,570,250)
     local plain=0
     for _,row in ipairs(a.mail or {}) do if not row.done and not row.review then plain=plain+1 end end
-    note(46,286,plain>1 and 620 or 817,55,"Each row adds up one material in one letter. Review uncertain matches before adding credits. Items stay in the mailbox.")
+    note(46,286,plain>1 and 620 or 817,55,"Each row covers one material in one letter. Credit all includes eligible rows on every page. Undo reverses only the last row.")
     if plain>1 then confirm("creditAll","Credit all "..plain,686,297,177,function() creditAll(r) end) end
     for j=1,5 do
         local index=offset+j
@@ -1101,7 +1118,9 @@ local function mail(r)
             if row.done then
                 line(686,y,177,"Credited",mint)
             elseif row.review then
-                btn(686,y,177,"Review",function() a.reviewMail=index; G.confirm=nil; G.render() end,"active")
+                btn(686,y,177,row.matched and "Check credit" or "Review",function()
+                    a.reviewMail=index; G.confirm=nil; G.render()
+                end,row.matched and "quiet" or "active")
             else
                 confirm("credit"..index,"Credit",686,y,177,function() creditMail(r,index) end)
             end

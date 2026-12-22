@@ -1421,7 +1421,7 @@ do
         h.click("Scan"); confirmAction(h,"Credit"); confirmAction(h,"Credit")
         letters[1].wobble,letters[2].wobble=-0.6,-0.6
         h.click("Scan")
-        assert(g.aux.mail[1].done and g.aux.mail[2].done and not visibleText(h,"Credit"))
+        assert(g.aux.mail[1].matched and g.aux.mail[2].matched and not visibleText(h,"Credit"))
         assert(r.people[donor].donated==60)
         print("PASS whole letter receipts survive rounding when one stack set is a subset")
     end
@@ -1442,11 +1442,11 @@ do
         letter(0,1); letter(0,1)
         h.click("Scan"); confirmAction(h,"Credit")
         h.click("Review"); confirmAction(h,"Add separate delivery")
-        assert(r.people[donor].donated==40 and g.aux.mail[1].done and g.aux.mail[2].done)
+        assert(r.people[donor].donated==40 and g.aux.mail[1].matched and g.aux.mail[2].done)
         local re=client("Willow Stone",h.env.GuildRafflesDB)
         inbox(re,letters)
         local rows=re.G.mailRows(re.G.db.boards[g.key(r)])
-        assert(rows[1].done and rows[2].done)
+        assert(rows[1].matched and rows[2].matched and rows[1].review and rows[2].review)
         tool(h,"History & undo"); confirmAction(h,"Undo last credit")
         assert(r.people[donor].donated==20)
         h.click("Entries"); h.click("Mail"); h.click("Scan"); h.click("Review")
@@ -1578,11 +1578,11 @@ do
     assert(r.people["Aster Moon"].donated==32)
     assert(not g.post(r,"Aster Moon",32,0,nil,0,g.aux.mail[1].key))
     h.click("Scan")
-    assert(visibleText(h,"Credited") and not visibleText(h,"Credit"))
+    assert(visibleText(h,"Check credit") and not visibleText(h,"Credit"))
     -- Taking some of the stacks does not make the letter creditable again.
     table.remove(cloth,1)
     h.click("Scan")
-    assert(visibleText(h,"Credited") and not visibleText(h,"Credit"))
+    assert(visibleText(h,"Check credit") and not visibleText(h,"Credit"))
     assert(r.people["Aster Moon"].donated==32)
     tool(h,"History & undo")
     confirmAction(h,"Undo last credit")
@@ -2363,17 +2363,17 @@ do
     h.AdvanceTime(90)
     first.wobble=-0.7
     h.click("Scan")
-    check("Minutes later the credited letter is still credited",g.aux.mail[1].done and not g.aux.mail[2].done,"Done = "..tostring(g.aux.mail[1].done).."/"..tostring(g.aux.mail[2].done))
+    check("Minutes later only the earlier credit matches",g.aux.mail[1].matched and not g.aux.mail[2].matched,"Wrong receipt match")
     -- The host takes 9 of the 12 stacks from the uncredited letter, then the
     -- whole credited letter. 3 stacks remain, the same as the credited letter held.
     table.remove(letters,1)
     for _=1,9 do table.remove(first.items) end
     h.click("Scan")
-    check("A neighbouring letter is not mistaken for a collected one",#g.aux.mail==1 and not g.aux.mail[1].done,"Done = "..tostring(g.aux.mail[1] and g.aux.mail[1].done))
+    check("A neighbouring letter is not mistaken for a collected one",#g.aux.mail==1 and not g.aux.mail[1].matched,"Wrong receipt match")
     decide(h,"Credit")
     check("Both letters credited once",r.people["Anise Seed"].donated==120,"Linen = "..r.people["Anise Seed"].donated)
     h.click("Scan")
-    check("The second letter now shows as credited",g.aux.mail[1].done,"Done = "..tostring(g.aux.mail[1].done))
+    check("The second letter now matches its credit",g.aux.mail[1].matched and g.aux.mail[1].review,"Missing receipt")
 end
 do
     local h,g,r=draft()
@@ -2389,11 +2389,11 @@ do
     decide(h,"Credit")
     letters[1].wobble,letters[2].wobble=0.6,-0.6
     h.click("Scan")
-    check("Close identical letters both stay credited",g.aux.mail[1].done and g.aux.mail[2].done and r.people["Anise Seed"].donated==40,"Linen = "..r.people["Anise Seed"].donated)
+    check("Close identical letters still match both credits",g.aux.mail[1].matched and g.aux.mail[2].matched and r.people["Anise Seed"].donated==40,"Linen = "..r.people["Anise Seed"].donated)
     -- A different letter with stacks the credited one never held is not hidden.
     letters[3]={sender="Anise Seed",at=now+86400*30+2,items={{"Linen Cloth",2589,7}}}
     h.click("Scan")
-    check("A letter with other stacks is listed for credit",not g.aux.mail[3].done,"Done = "..tostring(g.aux.mail[3].done))
+    check("A letter with other stacks is listed for credit",not g.aux.mail[3].review and not g.aux.mail[3].done,"Unexpected receipt")
 end
 
 do
@@ -3306,6 +3306,7 @@ local function mailFuzz(seed,steps,report,realistic)
             local offers={}
             for _,row in ipairs(list) do
                 local gr=groups[groupKey(letters[row.inbox])]
+                if row.matched then assert(row.review and not row.done) end
                 if row.done then gr.done=gr.done+1
                 elseif row.review then stats.reviews=stats.reviews+1
                 else gr.plain=gr.plain+1 end
@@ -3378,17 +3379,15 @@ end
 do
     -- Letters arrive and are handled with no time between actions, which
     -- crowds them together, and again with 1 to 3 seconds per host action.
-    -- No letter may ever be offered a plain Credit
-    -- again once it is counted. For a wider survey that also counts hidden
-    -- letters and uses realistic click timing, run: MAIL_SURVEY=1 lua5.1 tests/raffle.lua
+    -- Fail on duplicate offers, hidden deliveries and ledger mismatches.
+    -- For a wider survey, run MAIL_SURVEY=1 lua5.1 tests/raffle.lua
     -- Each run also uses Credit all at random, which must add exactly the
     -- rows it marks Credited.
     local totals={scans=0,reviews=0,credits=0}
     for seed=1,300 do
         for _,realistic in ipairs({false,true}) do
             local stats=mailFuzz(seed,60,function(kind,text)
-                if kind~="hidden" then error(text,0) end
-                return {scans=0,reviews=0,credits=0}
+                error(kind..": "..text,0)
             end,realistic)
             for k,v in pairs(stats) do totals[k]=totals[k]+v end
         end
@@ -3451,6 +3450,12 @@ do
     h.ShiftClickLink("|cffffffff|Hitem:2447::|h[Peacebloom]|h|r")
     assert((g.form.rulesDraft.unit2 or "")=="")
     third:SetFocus()
+    h.ShiftClickLink("|cff71d5ff|Hspell:133:0|h[Fireball]|h|r")
+    assert((g.form.rulesDraft.unit2 or "")=="" and third:GetText()=="")
+    h.ShiftClickLink("item:2589")
+    assert(g.form.rulesDraft.unit2=="Linen Cloth")
+    h.ShiftClickLink("|cffffffff|Hitem:2589::|h[Wrong label]|h|r")
+    assert(g.form.rulesDraft.unit2=="Linen Cloth")
     h.ShiftClickLink("|cffffffff|Hitem:2447::|h[Peacebloom]|h|r")
     assert(g.form.rulesDraft.unit2=="Peacebloom" and visibleText(h,"Not in bags: check spelling"))
     bag[3]=2447
@@ -3502,4 +3507,127 @@ do
     h.click("Scan")
     assert(visibleText(h,"Review") and not visibleText(h,"Credit"))
     print("PASS Credit all skips review rows, rechecks mail first and reports what it added")
+end
+
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    r.rules={{unit="Silverleaf",rate=2}}
+    local letters={{sender="Aster Moon",days=29,items={{"Linen Cloth",2589,20},{"Silverleaf",765,4}}}}
+    inbox(h,letters)
+    h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview"); h.click("Scan")
+    h.click("Credit all 2")
+    assert(g.message:find("material rows") and g.message:find("Undo"))
+    h.click("Confirm")
+    assert(g.message:find("Credited 1 letter ") and g.message:find("20 Linen Cloth") and g.message:find("4 Silverleaf"))
+    assert(g.aux.mail[1].done and g.aux.mail[2].done)
+    g.undoCredit(r)
+    assert(r.people["Aster Moon"].donated==20 and not r.people["Aster Moon"].materials[1])
+    print("PASS one mixed letter reports two material totals and undo reverses only the last row")
+end
+
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    r.unit,r.rate="Refreshing Spring Water",5
+    local function letter(sender,count) return {sender=sender,days=29,items={{r.unit,159,count}}} end
+    local letters={letter("Aster Moon",4)}
+    inbox(h,letters)
+    h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview"); h.click("Scan")
+    confirmAction(h,"Credit")
+    h.AdvanceTime(205)
+    letters[1].days=29-272/86400
+    letters[2],letters[3]=letter("Brook Fern",6),letter("Berry Light",6)
+    h.click("Scan"); confirmAction(h,"Credit all 2")
+    assert(r.people["Aster Moon"].donated==4 and r.people["Brook Fern"].donated==6 and r.people["Berry Light"].donated==6)
+    assert(g.aux.mail[1].review and not g.aux.mail[1].done)
+    print("PASS Credit all skips a cached four-water donation after a 67-second expiry shift")
+end
+
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    local function letter(sender) return {sender=sender,days=29,items={{"Linen Cloth",2589,20}}} end
+    local letters={letter("Aster Moon")}
+    inbox(h,letters)
+    h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview"); h.click("Scan")
+    confirmAction(h,"Credit")
+    -- The first donation was collected and a different, indistinguishable
+    -- letter arrived. It must neither disappear nor enter the batch.
+    letters[1]=letter("Aster Moon")
+    letters[2],letters[3]=letter("Brook Fern"),letter("Berry Light")
+    h.click("Scan")
+    assert(visibleText(h,"Check credit") and not visibleText(h,"Credited"))
+    confirmAction(h,"Credit all 2")
+    assert(r.people["Aster Moon"].donated==20)
+    assert(not g.creditMail(r,g.aux.mail[1],g.aux.mail))
+    h.click("Check credit"); confirmAction(h,"Add separate delivery")
+    assert(r.people["Aster Moon"].donated==40)
+    print("PASS an identical replacement remains available through explicit review only")
+end
+
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    r.rules={}
+    for k=1,5 do r.rules[k]={unit="Material "..k,rate=5} end
+    local letters={}
+    for i=1,50 do
+        local sender="Tester "..string.char(65+math.floor(i/26),97+i%26).."x"
+        local items={{r.unit,2589,20}}
+        for k,rule in ipairs(r.rules) do items[#items+1]={rule.unit,k,4} end
+        letters[i]={sender=sender,days=29,items=items}
+    end
+    inbox(h,letters)
+    h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview"); h.click("Scan")
+    -- Count work instead of relying on a particular machine's clock.
+    local match,visits,prior=g.matchMail,0,#(r.history or {})
+    g.matchMail=function(board,rows)
+        visits=visits+#rows
+        return match(board,rows)
+    end
+    confirmAction(h,"Credit all 300")
+    assert(visits==300,"Expected one complete validation scan for independent rows, visited "..visits)
+    assert(g.message:find("Credited 50 letters") and #r.history==prior+300)
+    for _,l in ipairs(letters) do
+        local p=r.people[l.sender]
+        assert(p.donated==20)
+        for i=1,5 do assert(p.materials[i]==4) end
+    end
+    h.click("Scan")
+    assert(not visibleText(h,"Credit all 300") and visibleText(h,"Check credit"))
+    for _,row in ipairs(g.aux.mail) do assert(row.matched and row.review and not row.done) end
+    print("PASS 300 independent rows across 50 mixed letters need just one full recheck")
+end
+
+do
+    -- Different stack sizes from the same donor cannot consume one another's receipts.
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    local letters={}
+    for i=1,20 do
+        letters[i]={sender="Aster Moon",days=29,items={{r.unit,2589,i}}}
+    end
+    inbox(h,letters)
+    h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview"); h.click("Scan")
+    local match,visits=g.matchMail,0
+    g.matchMail=function(board,rows)
+        visits=visits+#rows
+        return match(board,rows)
+    end
+    confirmAction(h,"Credit all 20")
+    assert(visits==20 and r.people["Aster Moon"].donated==210)
+    h.click("Scan")
+    for _,row in ipairs(g.aux.mail) do assert(row.matched and row.review and not row.done) end
+    print("PASS distinct stack sizes from one sender avoid repeat matching")
 end

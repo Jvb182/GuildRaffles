@@ -34,13 +34,16 @@ G.helpTopics={
         {"Create a draft","Choose New raffle, name it, then set the entry item and how many make one ticket. Drafts stay private until you open entries. You can have several live raffles at once."},
         {"Add prizes","In Prizes choose Add prize. Pick an item with Search bags, drop one on the slot, or type an item ID. Add more items to make a bundle for a single winner. Items stay in your bags."},
         {"Settings","Setup is one page with one Save settings button. On the left, name the raffle and list up to six materials with how many make a ticket. On the right, pick Repeat wins or One win each, and how players hand items in. These lock when the raffle starts."},
+        {"Pick materials","Mail needs exact item names. In Setup, drop an item on a material box or focus the box and Shift-click the item. Check any spelling warning, then choose Save settings."},
         {"Timing (optional)","Opens: When I start, or At a set time with Today or Tomorrow and a clock time in your local time. You must be online then. Pauses: Never, or After a time in hours and minutes. Save settings saves the timing too."},
         {"Two of the same prize","Each prize has exactly one winner. To give away two of something, save it twice or use Reorder or duplicate."},
     }},
     {id="run",title="Host: run entries",who="Hosts",blocks={
-        {"Start raffle","Choose Open entries, check prizes and rates, then Confirm. This shares the board with guild members who have Guild Raffles. It does not post in guild chat."},
+        {"Start raffle","Choose Start raffle, check prizes and rates, then Confirm. This shares the board with guild members who have Guild Raffles. It does not post in guild chat."},
         {"Announce","Announce writes an invitation for you to copy. Choose Select message, press Ctrl+C, then paste it into guild chat yourself with /g. Guild Raffles never posts in chat on its own."},
         {"Record what players turn in","On Entries, type a name, the quantity received and any extra tickets, then choose Add entry. Unique first names work. History lets you undo the last change."},
+        {"Mail donations","At the mailbox, choose Entries, then Mail. Turn on mail preview and choose Scan. Each row totals one material in one letter. Credit one row or use Credit all for eligible rows across every page. Undo reverses only the last row."},
+        {"Check earlier credits","Check credit and Review stay out of Credit all. Check History before collecting items. Choose Add separate delivery only for a completely new row. If some items already counted, enter just the missing quantity manually."},
         {"Players without the addon","Once the raffle has started, open Entries, then View players, pick the player and choose Place tickets. Tickets you place for someone show a * beside them."},
         {"Pause and close","Pause stops ticket changes while you check things. Review entries lists unused tickets and empty prizes. Close entries locks entries so no tickets can change, then a Results tab appears where you draw."},
     }},
@@ -67,7 +70,7 @@ G.helpTopics={
     {id="privacy",title="Privacy and chat",who="Everyone",blocks={
         {"What others can see","Open raffles, credited names, placed tickets and results are visible to guild members with Guild Raffles. Drafts stay on the host's character."},
         {"What posts in chat","Nothing. Guild Raffles never types in chat. Announce gives the host text to paste themselves. Boards and tickets travel as hidden addon messages that only Guild Raffles users receive."},
-        {"Mail","Mail preview is off by default. When a host turns it on, it only reads attachment names and counts. It never takes items, opens letters or sends mail."},
+        {"Mail","Mail preview is off by default. Scans check the sender, remaining time, COD and return status, and attached items. The addon never reads mail bodies, takes items or sends mail."},
         {"Opting out","Turn off Guild sync in Settings to stop sending and receiving raffle updates on this character."},
     }},
 }

@@ -213,6 +213,8 @@ local function confirm(key,caption,x,y,w,fn,style)
                 G.notice("Have you received everything in "..prize.title.."?")
             elseif key=="timer" then
                 G.notice("Check the opening time and timer, then confirm.")
+            elseif key=="creditAll" then
+                G.notice(caption.." eligible material rows across all pages? Undo reverses only the last row.")
             elseif r and key=="draft" then
                 local rates={r.rate.." "..r.unit}
                 for _,m in ipairs(r.rules or {}) do rates[#rates+1]=m.rate.." "..m.unit end
