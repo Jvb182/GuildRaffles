@@ -615,7 +615,27 @@ function G.matchMail(r,results)
         if x.gap~=y.gap then return x.gap<y.gap end
         return a.inbox<b.inbox
     end)
-    for _,row in ipairs(order) do assign(row,{}) end
+    -- Hand out the best fits first across all rows: whole letters before
+    -- partial ones, then the closest expiry. Taking rows one at a time let
+    -- an earlier row take a later row's exact credit as its second choice.
+    local edges={}
+    for _,row in ipairs(order) do
+        for _,edge in ipairs(row.matches) do edges[#edges+1]={row=row,edge=edge} end
+    end
+    table.sort(edges,function(a,b)
+        if a.edge.extra~=b.edge.extra then return a.edge.extra<b.edge.extra end
+        if a.edge.gap~=b.edge.gap then return a.edge.gap<b.edge.gap end
+        if a.row.inbox~=b.row.inbox then return a.row.inbox<b.row.inbox end
+        return a.edge.credit.token<b.edge.credit.token
+    end)
+    for _,e in ipairs(edges) do
+        if not e.row.match and not e.edge.credit.row then
+            e.row.match,e.edge.credit.row=e.edge,e.row
+        end
+    end
+    for _,row in ipairs(order) do
+        if not row.match then assign(row,{}) end
+    end
     -- Two rows are interchangeable when they give the same tickets to the same
     -- player and the scan cannot tell them apart. Which of them a credit is
     -- paired with does not matter. Between any other rows it does: if a credit
@@ -657,7 +677,30 @@ function G.matchMail(r,results)
                     if other.match then paired=paired+1 end
                 end
             end
-            if paired>0 then
+            -- Only a letter about as close as the paired one can contest its
+            -- credit. A credit saved from a letter a moment ago is that letter's.
+            local contested=false
+            for _,member in ipairs(group) do
+                local m=member.match
+                if m then
+                    for _,other in ipairs(order) do
+                        if not interchangeable(member,other) then
+                            for _,e in ipairs(other.matches) do
+                                if e.credit==m.credit and e.gap<=m.gap+MAIL_JITTER then
+                                    -- A letter recorded beside this one when it was
+                                    -- credited is that neighbour, not this letter.
+                                    local offset,known=other.expires-m.credit.expires,false
+                                    for _,n in ipairs(m.credit.near) do
+                                        if within(other.stacks,n.stacks) and math.abs(offset-n.offset)<=MAIL_JITTER then known=true end
+                                    end
+                                    if not known then contested=true end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if paired>0 and contested then
                 local skip,kept={},0
                 for _,other in ipairs(group) do
                     if kept<paired-1 then kept=kept+1 else skip[other]=true end

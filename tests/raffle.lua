@@ -3302,18 +3302,21 @@ local function mailFuzz(seed,steps,report,realistic)
 end
 do
     -- Letters arrive and are handled with no time between actions, which
-    -- crowds them together. No letter may ever be offered a plain Credit
+    -- crowds them together, and again with 1 to 3 seconds per host action.
+    -- No letter may ever be offered a plain Credit
     -- again once it is counted. For a wider survey that also counts hidden
     -- letters and uses realistic click timing, run: MAIL_SURVEY=1 lua5.1 tests/raffle.lua
     local totals={scans=0,reviews=0,credits=0}
-    for seed=1,400 do
-        local stats=mailFuzz(seed,60,function(kind,text)
-            if kind~="hidden" then error(text,0) end
-            return {scans=0,reviews=0,credits=0}
-        end)
-        for k,v in pairs(stats) do totals[k]=totals[k]+v end
+    for seed=1,300 do
+        for _,realistic in ipairs({false,true}) do
+            local stats=mailFuzz(seed,60,function(kind,text)
+                if kind~="hidden" then error(text,0) end
+                return {scans=0,reviews=0,credits=0}
+            end,realistic)
+            for k,v in pairs(stats) do totals[k]=totals[k]+v end
+        end
     end
-    print("PASS 400 randomized mailbox runs never offer Credit twice: "..totals.credits.." credits, "..totals.reviews.." review rows")
+    print("PASS 600 randomized mailbox runs never offer Credit twice: "..totals.credits.." credits, "..totals.reviews.." review rows")
 end
 
 if os.getenv("MAIL_SURVEY") then
@@ -3331,3 +3334,4 @@ if os.getenv("MAIL_SURVEY") then
         for kind,text in pairs(first) do print("First "..kind..":\n"..text) end
     end
 end
+
