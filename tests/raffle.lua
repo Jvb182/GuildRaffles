@@ -3274,7 +3274,40 @@ local function mailFuzz(seed,steps,report,realistic)
                 if gr.done>gr.credited then return report("hidden",describe("letter #"..id.." shows Credited but was never credited")) end
                 if gr.plain>#gr.letters-gr.credited then return report("double",describe("letter #"..id.." offers Credit again after it was credited")) end
             end
-            if #offers>0 then
+            if #offers>0 and math.random(4)==1 then
+                -- Credit all, through the Mail page code. Plain rows only: each
+                -- must be a letter still uncounted, so none may be in review.
+                local before=0
+                for _,p in pairs(r.people) do before=before+p.donated end
+                local plainRows={}
+                for _,row in ipairs(list) do if not row.done and not row.review then plainRows[#plainRows+1]=row end end
+                g.aux.mail=list
+                g.creditAllMail(r)
+                local after=0
+                for _,p in pairs(r.people) do after=after+p.donated end
+                -- Hand out the credits to uncounted letters in each row's group.
+                local added=0
+                local fresh=g.aux.mail or {}
+                for _,row in ipairs(plainRows) do
+                    local now
+                    for _,f in ipairs(fresh) do if f.inbox==row.inbox and f.rule==row.rule then now=f end end
+                    if now and now.done then
+                        local own=letters[row.inbox]
+                        local target=not own.credited and own or nil
+                        for _,l in ipairs(groups[groupKey(own)].letters) do
+                            if not target and not l.credited then target=l end
+                        end
+                        if not target then return report("double",describe("Credit all counted letter #"..own.id.." again")) end
+                        target.credited=true
+                        stats.credits=stats.credits+1
+                        total=total+row.count
+                        added=added+row.count
+                        log[#log+1]="credit all: #"..target.id.." ("..row.count..")"
+                    end
+                end
+                if after-before~=added then
+                    return report("ledger",describe("Credit all added "..(after-before).." but credited rows hold "..added)) end
+            elseif #offers>0 then
                 local row=offers[math.random(#offers)]
                 local own=letters[row.inbox]
                 -- Credit lands on an uncounted letter of the same group if there is one.
@@ -3306,6 +3339,8 @@ do
     -- No letter may ever be offered a plain Credit
     -- again once it is counted. For a wider survey that also counts hidden
     -- letters and uses realistic click timing, run: MAIL_SURVEY=1 lua5.1 tests/raffle.lua
+    -- Each run also uses Credit all at random, which must add exactly the
+    -- rows it marks Credited.
     local totals={scans=0,reviews=0,credits=0}
     for seed=1,300 do
         for _,realistic in ipairs({false,true}) do
@@ -3335,3 +3370,94 @@ if os.getenv("MAIL_SURVEY") then
     end
 end
 
+-- Materials taken from real items, so mail can match their exact names.
+do
+    local h=client("Maple Host")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    h.click("Setup")
+    local function box(key)
+        for _,f in ipairs(h.frames) do if f.key==key and f:IsVisible() then return f end end
+    end
+    local bag={2589,765}
+    h.env.C_Container={GetContainerNumSlots=function(b) return b==0 and #bag or 0 end,
+        GetContainerItemID=function(_,slot) return bag[slot] end}
+    h.type("unit","Linnen Cloth")
+    assert(visibleText(h,"Not in bags: check spelling"))
+    local cleared=0
+    h.env.ClearCursor=function() cleared=cleared+1 end
+    local unit=box("unit")
+    -- Anything but an item is ignored.
+    h.env.GetCursorInfo=function() return "spell",133 end
+    unit:GetScript("OnReceiveDrag")(unit)
+    assert(cleared==0 and unit:GetText()=="Linnen Cloth")
+    -- Dropping the item fills in its exact name and clears the warning.
+    h.env.GetCursorInfo=function() return "item",2589,h.ItemLink(2589) end
+    unit:GetScript("OnReceiveDrag")(unit)
+    assert(cleared==1 and unit:GetText()=="Linen Cloth" and g.form.rulesDraft.unit=="Linen Cloth")
+    assert(not visibleText(h,"Not in bags: check spelling"))
+    -- A click while holding an item works the same way, even with only a link.
+    h.click("+ Add material")
+    local second=box("unit1")
+    h.env.GetCursorInfo=function() return "item","|cffffffff|Hitem:765::|h[Silverleaf]|h|r" end
+    second:GetScript("OnMouseDown")(second,"LeftButton")
+    assert(cleared==2 and g.form.rulesDraft.unit1=="Silverleaf")
+    -- Shift-click goes to the focused material box only.
+    h.click("+ Add material")
+    local third=box("unit2")
+    h.ShiftClickLink("|cffffffff|Hitem:2447::|h[Peacebloom]|h|r")
+    assert((g.form.rulesDraft.unit2 or "")=="")
+    third:SetFocus()
+    h.ShiftClickLink("|cffffffff|Hitem:2447::|h[Peacebloom]|h|r")
+    assert(g.form.rulesDraft.unit2=="Peacebloom" and visibleText(h,"Not in bags: check spelling"))
+    bag[3]=2447
+    g.render()
+    assert(not visibleText(h,"Not in bags: check spelling"))
+    h.click("Save settings")
+    assert(r.unit=="Linen Cloth" and r.rules[1].unit=="Silverleaf" and r.rules[2].unit=="Peacebloom")
+    -- Recycled boxes on other pages keep no drop or link handler.
+    h.click("Go to prizes"); h.click("+ Add prize")
+    local checked=0
+    for _,f in ipairs(h.frames) do
+        if f.key and f.key~="itemID" and f:IsVisible() and f.GetScript and f.SetMaxLetters then
+            checked=checked+1
+            assert(not f:GetScript("OnReceiveDrag") and not f:GetScript("OnMouseDown") and not f.onLink,"handler left on "..f.key)
+        end
+    end
+    assert(checked>=3,"checked "..checked.." boxes")
+    print("PASS materials from a dropped, clicked or Shift-clicked item, spelling warning and clean recycled boxes")
+end
+
+-- Credit all credits plain rows only and leaves review rows alone.
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    local t=h.env.GetServerTime()+86400*20
+    local letters={
+        {sender="Aster Moon",at=t,items={{"Linen Cloth",2589,20}}},
+        {sender="Aster Moon",at=t,items={{"Linen Cloth",2589,20}}},
+        {sender="Brook Fern",at=t+30,items={{"Linen Cloth",2589,20},{"Linen Cloth",2589,20},{"Linen Cloth",2589,12}}},
+        {sender="Aster Moon",at=t+60,items={{"Linen Cloth",2589,7}}},
+    }
+    inbox(h,letters)
+    h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview")
+    h.click("Scan")
+    assert(visibleText(h,"Credit all 4"))
+    -- The mail changes before the click is confirmed: nothing is credited.
+    local gone=table.remove(letters)
+    confirmAction(h,"Credit all 4")
+    assert(not next(r.people) and g.message:find("Scan again"))
+    table.insert(letters,gone)
+    h.click("Scan")
+    confirmAction(h,"Credit all 4")
+    -- Two identical letters in the same second: the second goes to review.
+    assert(r.people["Aster Moon"].donated==27 and r.people["Brook Fern"].donated==52)
+    assert(g.message:find("Credited 3 letters") and g.message:find("1 row left to review"))
+    assert(visibleText(h,"Review") and not visibleText(h,"Credit all 1") and not visibleText(h,"Credit"))
+    h.click("Scan")
+    assert(visibleText(h,"Review") and not visibleText(h,"Credit"))
+    print("PASS Credit all skips review rows, rechecks mail first and reports what it added")
+end

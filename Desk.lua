@@ -358,6 +358,42 @@ local function tools(r)
     info("Help","Help & settings","Read how raffles work or change character settings.")
 end
 
+-- Materials are matched to mail by exact item name. Taking the name from a
+-- real item, by drag or Shift-click, avoids a typo that would match nothing.
+local function linkedName(id,link)
+    local n
+    for _,v in ipairs({id,link}) do
+        if type(v)=="number" then n=n or v
+        elseif type(v)=="string" then n=n or tonumber(v:match("|Hitem:(%d+)") or v:match("^item:(%d+)") or "") end
+    end
+    local name=n and n>0 and C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(n)
+    if not name then
+        for _,v in ipairs({link,id}) do
+            if not name and type(v)=="string" then name=v:match("|h%[(.-)%]|h") end
+        end
+    end
+    name=name and G.clean(name)
+    if name and name~="" and #name<=32 then return name end
+end
+-- False only when the bags can be read and hold nothing by this name, and
+-- the client does not know the name either.
+local function knownItem(name)
+    name=G.clean(name):lower()
+    if name=="" then return true end
+    if C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(name) then return true end
+    local C=C_Container
+    if not (C and C.GetContainerNumSlots and (C.GetContainerItemInfo or C.GetContainerItemID)) then return true end
+    for bag=0,(NUM_BAG_SLOTS or 4) do
+        for slot=1,C.GetContainerNumSlots(bag) do
+            local info=C.GetContainerItemInfo and C.GetContainerItemInfo(bag,slot)
+            local id=info and info.itemID or (not info and C.GetContainerItemID and C.GetContainerItemID(bag,slot))
+            local n=id and C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(id)
+            if n and G.clean(n):lower()==name then return true end
+        end
+    end
+    return false
+end
+
 -- Draft settings: one panel, one Save settings button.
 -- Left: name and materials. Right: winners, hand-in and optional timing.
 local function draftSetup(r)
@@ -393,14 +429,24 @@ local function draftSetup(r)
     else G.openEntriesButton(r,700,198,172) end
 
     -- Left column: name and materials.
+    G.linkTargets={}
     line(46,244,100,"Name")
     local title=field(150,242,370,"title",r.title,58,false,d)
     line(46,282,100,"Materials")
     local yNext=280+(d.count+1)*36
     local preview=label(d.count<5 and 330 or 150,yNext,190,32,"",13,lilac)
+    -- Mail matches exact item names, so flag a name no bag item has.
+    local spelling=label(46,316,100,52,"",12,"ff968e","LEFT",true)
+    local function unknownMaterial()
+        for i=0,d.count do
+            local name=G.clean(d["unit"..(i==0 and "" or tostring(i))])
+            if not knownItem(name) then return name end
+        end
+    end
     local function update()
         f.rulesDraft=d
         local trial,n,x,y=G.rulePreview(r,d)
+        spelling:SetText(unknownMaterial() and "Not in bags: check spelling" or "")
         if trial and n>0 then preview:SetText(n.." affected • "..x.." to "..y.." tickets")
         elseif trial then preview:SetText(d.rate.." "..d.unit.." = 1 ticket"..(d.count>0 and ("  +"..d.count.." more") or ""))
         elseif d.count>0 and G.clean(d["unit"..d.count])=="" then preview:SetText("Enter a material or remove it")
@@ -408,11 +454,35 @@ local function draftSetup(r)
     end
     title.afterEdit=update
     preview:SetText(d.rate.." "..d.unit.." = 1 ticket"..(d.count>0 and ("  +"..d.count.." more") or ""))
+    spelling:SetText(unknownMaterial() and "Not in bags: check spelling" or "")
     if f.rulesDraft then update() end
     for i=0,d.count do
         local k=i==0 and "" or tostring(i)
         local y=280+i*36
-        field(150,y,180,"unit"..k,"",32,false,d).afterEdit=update
+        local box=field(150,y,180,"unit"..k,"",32,false,d)
+        box.afterEdit=update
+        local function take(name)
+            if not name then return G.notice("Couldn't read that item. Try again in a moment.") end
+            d["unit"..k]=name
+            box:SetText(name)
+            update()
+            G.notice("Material set to "..name..". Choose Save settings to keep it.")
+        end
+        local function drop()
+            if not GetCursorInfo then return end
+            local kind,id,link=GetCursorInfo()
+            if kind~="item" then return end
+            if issecretvalue and (issecretvalue(id) or issecretvalue(link)) then
+                return G.notice("WoW is hiding this item. Try again outside combat.")
+            end
+            local name=linkedName(id,link)
+            if name and ClearCursor then ClearCursor() end
+            take(name)
+        end
+        box:SetScript("OnReceiveDrag",drop)
+        box:SetScript("OnMouseDown",function(_,mouse) if mouse=="LeftButton" then drop() end end)
+        box.onLink=function(link) take(linkedName(nil,link)) end
+        G.linkTargets[#G.linkTargets+1]=box
         field(338,y,60,"rate"..k,1,6,true,d).afterEdit=update
         label(404,y,72,32,"per ticket",12,muted)
         if i>0 then
@@ -928,9 +998,9 @@ local function report(r)
 end
 
 
-local function creditMail(r,index,reviewed)
-    -- Recheck the full preview: removing a neighbouring identical letter
-    -- can change which credit applies even if the selected row looks the same.
+-- Recheck the full preview: removing a neighbouring identical letter
+-- can change which credit applies even if the selected row looks the same.
+local function freshMail(r)
     local previous=G.aux.mail
     local ok,list=pcall(G.mailRows,r)
     local valid=ok and previous and #list==#previous
@@ -940,17 +1010,48 @@ local function creditMail(r,index,reviewed)
         end
     end
     G.aux.reviewMail=nil
-    if not valid or not list[index] then
-        G.aux.mail=nil
-        G.render()
-        return G.notice("Mail changed or unavailable. Scan again before crediting.")
-    end
+    if valid then return list end
+    G.aux.mail=nil
+    G.render()
+    G.notice("Mail changed or unavailable. Scan again before crediting.")
+end
+
+local function creditMail(r,index,reviewed)
+    local list=freshMail(r)
+    if not list or not list[index] then return end
     local row=list[index]
     local saved,err,name=G.creditMail(r,row,list,reviewed)
     if not saved then return G.notice(err) end
     G.aux.mail=list
     G.changed(r,"Credited "..row.count.." "..row.unit.." to "..name..". Check all materials before taking items.")
 end
+
+-- Credit every row that offers a plain Credit, one letter at a time. Each
+-- credit rechecks the rest, so a row that becomes uncertain is left for review.
+local function creditAll(r)
+    local list=freshMail(r)
+    if not list then return end
+    local count,units,err=0,{},nil
+    for _,row in ipairs(list) do
+        if not row.done and not row.review then
+            local saved,problem=G.creditMail(r,row,list)
+            if not saved then err=problem; break end
+            count=count+1
+            units[row.unit]=(units[row.unit] or 0)+row.count
+        end
+    end
+    G.aux.mail=list
+    if count==0 then return G.notice(err or "Nothing left to credit. Review any remaining rows.") end
+    local parts={}
+    for unit,n in pairs(units) do parts[#parts+1]=n.." "..unit end
+    table.sort(parts)
+    local left=0
+    for _,row in ipairs(list) do if not row.done then left=left+1 end end
+    G.changed(r,"Credited "..G.countLabel(count,"letter").." ("..table.concat(parts,", ").."). Undo reverses only the last one."
+        ..(err and (" Stopped: "..err) or left>0 and (" "..G.countLabel(left,"row").." left to review.") or ""))
+end
+
+G.creditAllMail=creditAll
 
 local function mail(r)
     head("Mail preview")
@@ -986,7 +1087,10 @@ local function mail(r)
     btn(46,247,130,"Scan",scan,"active")
     line(189,249,370,a.mail and G.countLabel(#a.mail,"material row") or "Open the mailbox, then scan.")
     local offset=page("attachments",#(a.mail or {}),5,570,250)
-    note(46,286,817,55,"Each row adds up one material in one letter. Review uncertain matches before adding credits. Items stay in the mailbox.")
+    local plain=0
+    for _,row in ipairs(a.mail or {}) do if not row.done and not row.review then plain=plain+1 end end
+    note(46,286,plain>1 and 620 or 817,55,"Each row adds up one material in one letter. Review uncertain matches before adding credits. Items stay in the mailbox.")
+    if plain>1 then confirm("creditAll","Credit all "..plain,686,297,177,function() creditAll(r) end) end
     for j=1,5 do
         local index=offset+j
         local row=a.mail and a.mail[index]
