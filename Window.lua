@@ -142,11 +142,11 @@ local function field(x,y,w,key,default,limit,numeric,tableRef)
     rect(x,y,w,32,"101220","ARTWORK")
     place(edit,x,y,w,32)
     if edit.key ~= key or edit.data ~= data then edit:ClearFocus() end
-    if edit.key=="itemID" then
-        edit:SetScript("OnReceiveDrag",nil)
-        edit:SetScript("OnMouseDown",nil)
-    end
-    edit.data, edit.key, edit.afterEdit = data, key, nil
+    -- Drop, click and link handlers belong to one field. Boxes are recycled
+    -- across pages, so every box starts without them.
+    edit:SetScript("OnReceiveDrag",nil)
+    edit:SetScript("OnMouseDown",nil)
+    edit.data, edit.key, edit.afterEdit, edit.onLink = data, key, nil, nil
     edit.dismissNames,edit.chooseName=nil,nil
     edit:SetMaxLetters(limit or 50)
     local value = data[key] or tostring(default or "")
@@ -213,6 +213,8 @@ local function confirm(key,caption,x,y,w,fn,style)
                 G.notice("Have you received everything in "..prize.title.."?")
             elseif key=="timer" then
                 G.notice("Check the opening time and timer, then confirm.")
+            elseif key=="creditAll" then
+                G.notice(caption.." eligible material rows across all pages? Undo reverses only the last row.")
             elseif r and key=="draft" then
                 local rates={r.rate.." "..r.unit}
                 for _,m in ipairs(r.rules or {}) do rates[#rates+1]=m.rate.." "..m.unit end
@@ -1935,6 +1937,12 @@ function G.show()
         setupResize()
         if ChatFrameUtil and ChatFrameUtil.InsertLink then
             hooksecurefunc(ChatFrameUtil,"InsertLink",function(link)
+                -- A focused field that takes item links, such as a material name.
+                for _,box in ipairs(G.linkTargets or {}) do
+                    if box.onLink and box:IsVisible() and box:HasFocus() and type(link)=="string" then
+                        return box.onLink(link)
+                    end
+                end
                 if not itemBox or not itemBox:IsVisible() or not itemBox:HasFocus()
                     or not G.form.picking or G.page~="PrizeSetup" or type(link)~="string" then return end
                 local id = linkID(link)

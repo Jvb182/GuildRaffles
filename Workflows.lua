@@ -595,10 +595,16 @@ local function assign(row,seen)
     end
 end
 
-function G.matchMail(r,results)
-    local credited,legacy=creditedMails(r)
+-- There is no stable letter ID. Even an exact receipt can be a replacement
+-- after collection. Keep it reviewable and out of automatic batch credits.
+local function markMatch(row)
+    row.matched=true
+    row.review="This looks like an earlier credit. Only add it if you verified a different delivery."
+end
+
+local function matchGroup(results,credited,legacy)
     for _,row in ipairs(results) do
-        row.done,row.review,row.match,row.matches=nil,nil,nil,{}
+        row.matched,row.review,row.match,row.matches=nil,nil,nil,{}
         for _,n in ipairs(row.stacks) do
             if legacy[row.sender..":"..row.id..":"..n] then
                 row.review="A stack matches a credit from an older version."
@@ -736,7 +742,7 @@ function G.matchMail(r,results)
                 row.review="The expiry differs from a similar credit. Check whether this is a new letter."
             elseif edge.similar>=math.max(visible,#row.matches) then
                 row.review="A similar letter is no longer visible. This may be the credited one."
-            else row.done,row.review=true,nil end
+            else markMatch(row) end
         elseif edge.gap==0 or edge.credit.row.match.gap~=0 or edge.similar==0 then
             row.review="Another credit could match this letter."
         else
@@ -749,7 +755,23 @@ function G.matchMail(r,results)
             end
         end
     end
-    for _,row in ipairs(results) do row.matches,row.match=nil,nil end
+    for _,row in ipairs(results) do
+        row.noCandidates=#row.matches==0
+        row.matches,row.match=nil,nil
+    end
+end
+
+-- Receipts can only compete within one sender and material. Keep matching
+-- local to those rows, without changing the on-screen order.
+function G.matchMail(r,results)
+    local credited,legacy=creditedMails(r)
+    local groups={}
+    for _,row in ipairs(results) do
+        local key=row.sender..":"..row.rule
+        groups[key]=groups[key] or {}
+        table.insert(groups[key],row)
+    end
+    for _,group in pairs(groups) do matchGroup(group,credited,legacy) end
 end
 
 function G.mailRows(r)
@@ -796,7 +818,8 @@ end
 -- Its expiry may have moved by a rounding second.
 function G.sameMailRow(a,b)
     if a.inbox~=b.inbox or a.sender~=b.sender or a.rule~=b.rule or a.count~=b.count
-        or a.id~=b.id or a.done~=b.done or a.review~=b.review or #a.stacks~=#b.stacks
+        or a.id~=b.id or a.matched~=b.matched or a.review~=b.review or #a.stacks~=#b.stacks
+        or (a.done and not b.review)
         or (math.abs(a.expires-b.expires)>MAIL_JITTER and a.seconds~=b.seconds) then return false end
     for i,n in ipairs(a.stacks) do if b.stacks[i]~=n then return false end end
     return true
@@ -813,15 +836,23 @@ function G.creditMail(r,row,list,reviewed)
     end
     local ok,err,name=G.post(r,row.sender,row.count,0,nil,row.rule,token)
     if not ok then return nil,err end
-    local near={}
+    local near,group={},{}
+    local competes=not row.noCandidates
     for _,other in ipairs(list) do
-        if other~=row and other.sender==row.sender and other.rule==row.rule
-            and math.abs(other.expires-row.expires)<=2*MAIL_SLACK then
-            near[#near+1]={offset=other.expires-row.expires,stacks=other.stacks}
+        if other.sender==row.sender and other.rule==row.rule then
+            group[#group+1]=other
+            if other~=row and not competes and within(other.stacks,row.stacks) then competes=true end
+            if other~=row and math.abs(other.expires-row.expires)<=2*MAIL_SLACK then
+                near[#near+1]={offset=other.expires-row.expires,stacks=other.stacks}
+            end
         end
     end
     r.imported[token]={stacks=row.stacks,near=near,seconds=row.seconds}
-    G.matchMail(r,list)
+    -- If the row had no candidate receipt and its new receipt cannot fit
+    -- any other row, no existing pairing can change.
+    if #group==1 or not competes then markMatch(row) else G.matchMail(r,group) end
+    -- Only the row we actually posted in this snapshot is known to be paid.
+    row.done=true
     return true,nil,name
 end
 
