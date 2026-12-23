@@ -12,7 +12,7 @@ G.helpTopics={
     {id="earn",title="Earning tickets",blocks={
         {"Check the rate","Open Rules & rates under More. Check how to give items to the host and look for a deadline. Times use your local clock."},
         {"Leftovers carry over","At 5 cloth per ticket, 7 cloth earns one ticket. Give the host 3 more cloth in the same raffle to earn your second ticket."},
-        {"Find your balance","In Entries, Earned includes bonus tickets. Placed shows tickets on prizes. Left shows unused tickets. Only placed tickets count in a draw."},
+        {"Find your balance","In Entries, Earned includes bonus tickets. Placed shows tickets on prizes. Unused shows tickets left to place. Only placed tickets count in a draw."},
         {"Missing a donation?","Search Entries for your character. Tell the host your full name and what you sent so they can check their records."},
     }},
     {id="place",title="Placing tickets",blocks={
@@ -56,7 +56,7 @@ G.helpTopics={
         {"Repeat the event","Choose Copy raffle under More to reuse prizes and rates. Give each raffle its own name. Tickets, timers and winners stay separate."},
     }},
     {id="fix",group="Reference",title="Troubleshooting",blocks={
-        {"Can't find a raffle?","Check that the host is online. You both need the same addon version and Guild sync enabled in Settings. Choose Refresh on the raffle list."},
+        {"Can't find a raffle?","Check that the host is online. Check that your versions are compatible and both have Guild sync enabled in Settings. Choose Refresh on the raffle list."},
         {"Entry still pending?","Only the host can confirm your tickets. After a timeout, choose Refresh, then check Confirmed in My tickets before saving again."},
         {"Can't find a player?","Type the full character name. Include the last name if more than one player has the same first name."},
         {"Seeing a saved copy?","The last board you received may be out of date. Refresh when the host comes back online."},
@@ -76,22 +76,12 @@ G.helpTopics={
     }},
 }
 
--- Budget for the wider client font as well as the chat font.
-local CHARS, LINE, HEAD, GAP = 44, 18, 25, 10
-local function height(text)
-    local width,lines=0,1
-    for word in text:gmatch("%S+") do
-        if width>0 and width+1+#word>CHARS then lines=lines+1; width=#word
-        else width=width+(width>0 and 1 or 0)+#word end
-    end
-    return lines*LINE+5
-end
+local HEAD,GAP=23,9
 local function pages(topic)
-    if topic.pages then return topic.pages end
-    local budget=topic.id=="start" and 321 or 418
+    local budget=topic.id=="start" and 320 or 424
     local list,current,used={},{},0
     for _,b in ipairs(topic.blocks) do
-        local body=height(b[2])
+        local body=math.max(18,U.textHeight(b[2],385,14))+4
         local h=HEAD+body+GAP
         if used+h>budget and #current>0 then list[#list+1]=current; current,used={},0 end
         current[#current+1]={b[1],b[2],body}
@@ -104,25 +94,26 @@ end
 
 -- Reopen existing practice tickets. Adding demos normally replaces old demos
 -- and can evict saved raffles when storage is full, so avoid both here.
-local function practice()
-    local function findPractice()
-        local other
-        for _,key in ipairs(G.db.order) do
-            local r=G.db.boards[key]
-            if G.isDemo(r) then
-                if G.accepting(r) and r.people[G.me] then return key,"Tickets" end
-                other=key
-            end
-        end
-        return other
+function G.practiceBoard()
+    for _,key in ipairs(G.db.order) do
+        local r=G.db.boards[key]
+        if G.isDemo(r) and G.accepting(r) and r.people[G.me] then return key end
     end
-    local key,tab=findPractice()
+end
+
+local function practice()
+    local key=G.practiceBoard()
+    if not key then
+        for _,id in ipairs(G.db.order) do
+            if G.isDemo(G.db.boards[id]) then return G.go(id) end
+        end
+    end
     if not key then
         if #G.db.order>27 then return G.notice("Practice needs space for three raffles. Remove unused copies first.") end
         G.addDemo()
-        key,tab=findPractice()
+        key=G.practiceBoard()
     end
-    if key then G.go(key,tab) end
+    if key then G.go(key,"Tickets") end
 end
 
 function G.docs()
@@ -143,9 +134,12 @@ function G.docs()
     end
     local topic=topics[index]
     local list=pages(topic)
-    label(491,62,345,21,"Field guide / "..index.." of "..#topics,14,theme.gold)
+    label(491,62,130,21,"Field guide",14,theme.gold)
     label(491,87,267,35,topic.title,21,theme.white)
     local offset=page("help",#list,1,766,92)
+    if list[offset+2] then
+        label(623,62,257,21,"Next · "..list[offset+2][1][1],13,theme.muted,"RIGHT")
+    end
     rect(491,130,389,1,theme.border,"BORDER")
     y=144
     for _,b in ipairs(list[offset+1] or {}) do

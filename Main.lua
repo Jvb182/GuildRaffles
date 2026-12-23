@@ -164,7 +164,12 @@ function G.board()
     return G.db.boards[G.current]
 end
 
-function G.notice(text,ticketSaved)
+function G.editPlan()
+    if G.planFeedback then G.notice("") end
+end
+
+function G.notice(text,ticketSaved,planFeedback)
+    G.planFeedback = planFeedback
     G.message = text
     G.ticketSaved = ticketSaved
     if G.feedback then G.showNotice(text) end

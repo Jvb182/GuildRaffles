@@ -332,7 +332,7 @@ B.index=1
 B.render()
 print("PASS Shift-click item entry, quantities across clients, hover, click, chat links")
 b.type(B.me..":1","20")
-assert(visibleText(b,"Preview   66.7% chance    /    22 left") and not next(B.pendingByKey))
+assert(visibleText(b,"Confirmed 0%   /   Preview 66.7%") and not next(B.pendingByKey))
 b.click("Save tickets")
 assert(next(B.pendingByKey))
 deliver(b,a)
@@ -757,7 +757,13 @@ do
     m.env.UIParent:SetSize(1920,1080)
     grip:Click("RightButton")
     assert(w:GetScale()==1 and w:GetPoint()=="CENTER" and not m.G.prefs.windowScale)
-    print("PASS window resizing, anchor, character preference, screen bounds and reset")
+    m.cursor={400,400}
+    grip:GetScript("OnMouseDown")(grip,"LeftButton")
+    m.cursor={144,400}
+    grip:GetScript("OnDragStart")(grip)
+    grip:GetScript("OnDragStop")(grip)
+    assert(w:GetScale()==.75 and m.G.compact and not grip:GetScript("OnUpdate"))
+    print("PASS window resizing, quick drag, anchor, character preference, screen bounds and reset")
 end
 
 do
@@ -800,7 +806,7 @@ do
     icon:Click()
     icon:Click("RightButton")
     assert(m.G.visible() and visibleText(m,"Guild raffles"))
-    m.click("View")
+    m.click("Resume draft")
     assert(value(m,"prize")=="Tailoring")
     print("PASS minimap drag on round and square maps, saved position and unsaved host forms")
 end
@@ -1155,17 +1161,17 @@ do
     m.click("Add item")
     m.type("total:3357","12")
     m.open("list")
-    m.click("View")
+    m.click("Resume draft")
     m.click("Setup")
     m.click("< Raffles")
     assert(not m.G.board() and visibleText(m,"New raffle"),"Back blocked by restored bundle")
-    m.click("View")
+    m.click("Resume draft")
     assert(m.G.page=="PrizeSetup")
     assert(value(m,"prize")=="Herbs" and value(m,"total:3357")=="12" and #r.bundles==0)
     m.click("Save prize")
     m.click("< Raffles")
     assert(not m.G.board() and visibleText(m,"New raffle"),"Back blocked by entry")
-    m.click("View")
+    m.click("Resume draft")
     assert(m.G.page=="PrizeSetup")
     m.click("Entries")
     assert(value(m,"player")=="Test Guest" and value(m,"donated")=="15" and not next(r.people))
@@ -1179,7 +1185,7 @@ do
     h.click("Create draft")
     h.click("< Raffles")
     h.type("raffles","Garden")
-    h.click("View")
+    h.click("Resume draft")
     assert(visibleText(h,"Setup") and enabled(h,"+ Add prize") and not enabled(h,"Start raffle"))
     assert(visibleText(h,"My tickets") and not visibleText(h,"Results") and not visibleText(h,"0 tickets left"))
     h.click("My tickets")
@@ -1215,7 +1221,8 @@ do
     h.click("< Raffles")
     assert(value(h,"raffles")=="Garden")
     h.type("raffles","not found")
-    h.click("Clear filters")
+    assert(not visibleText(h,"Your first raffle"))
+    h.click("Clear search")
     assert(visibleText(h,"Garden party"))
     print("PASS empty draft landing, add from preview, bag search round trip and return to filtered list")
 end
@@ -1732,7 +1739,7 @@ do
     h.type("prize","Unsaved")
     local re=client("Ash Bloom",h.env.GuildRafflesDB)
     re.open("list")
-    re.click("View")
+    re.click("Resume draft")
     re.click("Prizes")
     assert(value(re,"prize")=="Unsaved")
     re.click("Cancel")
@@ -1964,7 +1971,7 @@ do
     h.type(g.me..":1","20")
     g.ui.showBundle(4)
     h.click("Use rest")
-    h.click("Save tickets")
+    h.click("Review 2 changes")
     assert(g.page=="Tickets" and not next(g.board().people[g.me].bids))
     h.click("Save tickets")
     assert(g.board().people[g.me].bids[1]==20 and g.board().people[g.me].bids[4]==22)
@@ -2043,6 +2050,80 @@ do
     assert(not visibleText(h,"Winter Cloth Drive"))
     assert(#h.sent==sent,"demo boards must not send messages")
     print("PASS practice raffles: guest list, ticket placement, results, clear and no traffic")
+end
+
+do
+    local h=client("Rowan Vale")
+    local g=h.G
+    h.open("demo")
+    h.click("Taking entries")
+    h.type("raffles","zzz")
+    assert(not visibleText(h,"Your first raffle") and visibleText(h,"Clear search"))
+    h.click("Clear search")
+    assert(g.activeOnly and visibleText(h,"Winter Cloth Drive"))
+    h.type("raffles","Herbalist")
+    h.click("View"); h.click("How to earn")
+    assert(visibleText(h,"Open Winter Cloth Drive"))
+    h.click("Check entries"); h.click("Open Winter Cloth Drive")
+    local r=g.board()
+    assert(r.title=="Winter Cloth Drive" and g.page=="Tickets")
+    h.type(g.me..":1","7"); h.type(g.me..":2","5"); h.click("Save tickets")
+    h.click("Prizes"); h.type(g.me..":1","6")
+    g.ui.showBundle(3); h.click("Use rest"); h.click("Review 2 changes")
+    assert(visibleText(h,"-1") and visibleText(h,"+1") and visibleText(h,"12 tickets  •  2 edits pending"))
+    assert(r.people[g.me].bids[1]==7 and g.message:find("new totals"))
+    h.click("Reset edits")
+    assert(g.message:find("restored") and not visibleText(h,"-1") and not enabled(h,"Save tickets"))
+    h.type(g.me..":2","15")
+    assert(g.message=="" and g.footer:GetText():find("remove 10 tickets"))
+    h.click("Save tickets"); assert(g.message:find("whole numbers"))
+    h.click("Reset edits"); assert(g.message:find("restored") and value(h,g.me..":2")=="5")
+    h.type(g.me..":2","4"); g.notice("Host updated")
+    h.click("Reset edits"); assert(g.message=="Host updated")
+    assert(#h.sent==0)
+    print("PASS practice shortcuts, scoped search, signed multi-prize changes, resets and unrelated notices")
+end
+
+do
+    local h=client("Rowan Vale")
+    local g=h.G
+    h.open("demo"); h.click("Past"); h.click("Results")
+    h.click("Confirm receipt")
+    assert(visibleText(h,"Practice only. No receipt will be sent.") and not visibleText(h,"Confirm receipt"))
+    h.click("Cancel")
+    assert(not g.board().bundles[1].received and not visibleText(h,"Received everything"))
+    h.click("Confirm receipt"); h.click("Received everything")
+    assert(g.board().bundles[1].received and #h.sent==0)
+    print("PASS receipt requires a separate action and can be cancelled without sending")
+end
+
+do
+    local h=client("Rowan Vale")
+    h.open("demo"); h.type("raffles","Herbalist"); h.click("View")
+    tool(h,"Copy report")
+    assert(h.G.aux.report:find("Not drawn yet") and not h.G.aux.report:find("No winner"))
+    h.click("History")
+    assert(visibleText(h,"No history to copy.") and not visibleText(h,"Select all text"))
+    h.click("Prize list")
+    assert(h.G.aux.report:find("\n1%. ") and h.G.aux.report:find("\n3%. "))
+    h.click("Select all text")
+    h.click("Help"); h.click("Back to raffle")
+    assert(h.G.board().title=="Herbalist's Hoard" and #h.sent==0)
+    print("PASS multiline report selection, empty history and return from Help")
+end
+
+do
+    local h=client("Rowan Vale")
+    h.open("new"); h.click("Create draft"); h.click("Setup")
+    h.click("At a set time"); h.click("Tomorrow"); h.click("After a time")
+    assert(visibleText(h,"Timing (local time)") and visibleText(h,"Be online at opening"))
+    h.type("openHour","11"); h.type("pauseHours","2")
+    local t=h.env.date("*t",h.env.GetServerTime())
+    local at=h.env.time({year=t.year,month=t.month,day=t.day+1,hour=23,min=0,sec=0})
+    assert(visibleText(h,"Opens "..h.env.date("%a %I:%M %p",at).."  •  Pauses "..h.env.date("%a %I:%M %p",at+7200)))
+    h.type("openHour",""); assert(visibleText(h,"Enter a valid opening time."))
+    h.click("Undo edits"); assert(not h.G.board().startAt)
+    print("PASS local opening preview, midnight rollover, invalid time and undo")
 end
 
 do
@@ -2228,7 +2309,7 @@ do
         end
     end
     assert(v.G.index==2)
-    v.click("Save tickets")
+    v.click("Review 1 change")
     deliver(v,h); deliver(h,v)
     local n=r.people[v.G.me].bids[1] or 0
     check("Save on Shirts must not submit an unreviewed edit to Pets",n==0,"Host received "..n.." on Pets")
@@ -2345,7 +2426,7 @@ do
     local v=visit(h)
     v.type("Cliff Pine:1","20")
     v.G.ui.showBundle(2)
-    v.click("Save tickets")
+    v.click("Review 1 change")
     assert(v.G.page=="Tickets" and visibleText(v,"Pet pack") and not next(v.G.pendingByKey))
     v.click("Use rest")
     v.click("Save tickets")
@@ -2549,7 +2630,7 @@ do
     assert(visibleText(v,"Winning ticket #4 of 20  •  Matching roll seen in chat"))
     h.click("Results"); h.click("Mark delivered")
     deliver(h,v)
-    v.click("Results"); decide(v,"Confirm receipt")
+    v.click("Results"); v.click("Confirm receipt"); v.click("Received everything")
     local packet
     for _,m in ipairs(v.sent) do if m.text:find(":D^",1,true) then packet=m end end
     assert(packet)
@@ -2558,7 +2639,7 @@ do
     h.click("Delivered • undo"); h.click("Mark delivered")
     deliver(v,h); deliver(h,v)
     assert(not r.bundles[1].received)
-    decide(v,"Confirm receipt"); deliver(v,h); deliver(h,v)
+    v.click("Confirm receipt"); v.click("Received everything"); deliver(v,h); deliver(h,v)
     assert(r.bundles[1].received and v.G.board().bundles[1].received and visibleText(v,"Receipt confirmed"))
     print("PASS persistent missed roll, explicit retry, and genuine winner receipt tied to correct delivery")
 end
@@ -2576,9 +2657,9 @@ do
     assert(g.aux.report:find("Cliff Pine"))
     h.open("list")
     h.type("raffles","No matches")
-    assert(not visibleText(h,"View"))
+    assert(not visibleText(h,"Resume draft"))
     h.type("raffles","spring")
-    assert(visibleText(h,"View"))
+    assert(visibleText(h,"Resume draft"))
     print("PASS paged audit and prize-only export, search by host")
 end
 
@@ -3039,7 +3120,7 @@ do
     h.open("new");h.click("Create draft")
     local g,r=h.G,h.G.board()
     h.click("Setup")
-    assert(visibleText(h,"Timing (optional)") and visibleText(h,"Winners") and visibleText(h,"Hand-in"))
+    assert(visibleText(h,"Timing (local time)") and visibleText(h,"Winners") and visibleText(h,"Hand-in"))
     -- A set time needs prizes first.
     schedule(h,30)
     assert(not r.startAt and g.message:find("Add your prizes"))
@@ -3935,7 +4016,7 @@ do
     assert(g.balance(r,donor)==26)
     h.click("Mail preview"); h.click("Scan"); confirmAction(h,"Credit")
     assert(g.balance(r,donor)==36)
-    h.click("Setup"); assert(not visibleText(h,"Specific materials"))
+    h.click("Setup"); assert(not visibleText(h,"Switch to specific materials"))
     assert(g.bundle(r,1,"Gift",1,"Bundle"))
     h.click("Prizes"); confirmAction(h,"Start raffle")
     assert(r.phase=="open")
@@ -3979,9 +4060,9 @@ do
     members[1]=donor
     h.click("Scan"); quality[2589]=2; confirmAction(h,"Credit")
     assert(not g.aux.mail and not next(r.people))
-    h.click("Setup"); confirmAction(h,"Specific materials")
+    h.click("Setup"); confirmAction(h,"Switch to specific materials")
     assert(not r.reagents and r.unit=="Linen cloth")
-    confirmAction(h,"Crafting reagents")
+    confirmAction(h,"Switch to crafting reagents")
     assert(r.reagents and r.rate==1 and r.handIn=="Mail")
     print("PASS roster and quality revalidation at credit and safe entry-type switches")
 end

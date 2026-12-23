@@ -160,7 +160,7 @@ function G.helpPage()
     local parents={{"Raffles",function() G.go(nil) end}}
     local from=G.aux.helpOrigin
     if from and G.db.boards[from.key] then
-        parents[2]={from.tool=="Mail" and "Mail preview" or tabNames[from.tool or from.tab] or "Raffle",function()
+        parents[2]={from.tool=="Mail" and "Mail preview" or (not from.tool and from.tab=="Tools") and "Back to raffle" or tabNames[from.tool or from.tab] or "Raffle",function()
             local r=G.db.boards[from.key]
             if not r then return G.go(nil) end
             if from.tool=="Mail" and not (G.host(r) and G.editable(r)) then return G.go(from.key) end
@@ -280,7 +280,7 @@ local function tickets(r)
             title=G.proxy and G.short(name).." has no tickets yet" or "You have no tickets yet"
             local amount=(material.rate-received)..(received>0 and " more " or " ")..material.unit
             if r.demo then
-                help="This is a practice raffle. Do not send items. Open Winter Cloth Drive to try placing tickets."
+                help=G.practiceBoard() and "No items are needed. Try placing tickets in Winter Cloth Drive." or "Practice only. Do not send items. Browse the prizes here."
             elseif r.reagents then
                 help=host and "Verify the sender and enter the number of items per tier in Entries." or
                     "Farmable crafting reagents earn tickets. "..G.handInText(r)..". "..G.short(r.host).." confirms each donation. Scarce overrides color."
@@ -310,7 +310,9 @@ local function tickets(r)
         note(46,received>0 and 350 or 310,380,104,help)
         rect(46,465,382,1,theme.border)
         btn(46,478,186,"Rules & rates",function() G.tool("Rules") end)
-        btn(242,478,186,"Check entries",function() G.checkLedger(name) end,host and "active" or "gold")
+        local practice=r.demo and open and G.practiceBoard()
+        btn(242,478,186,"Check entries",function() G.checkLedger(name) end,(host or practice) and "active" or "gold")
+        if practice then btn(46,524,382,"Open Winter Cloth Drive",function() G.go(practice,"Tickets") end,"gold") end
         if host then
             btn(46,524,382,"Record entries",function()
                 if not G.form.donor and not G.hasWork(r) then G.form.material=index end
@@ -383,7 +385,7 @@ local function tickets(r)
         elseif not left then heading:SetText(count)
         elseif left>0 then heading:SetText(count.."   •   "..left.." to place")
         elseif left==0 then
-            heading:SetText(count.."   •   "..(changes>0 and "all placed, not saved" or "all placed"))
+            heading:SetText(changes>0 and (G.countLabel(earned,"ticket").."  •  "..G.countLabel(changes,"edit").." pending") or count.."   •   all placed")
             if changes>0 then color=gold end
         else heading:SetText(count.."   •   "..(-left).." too many") end
         heading:SetTextColor(U.rgb(color))
@@ -435,22 +437,25 @@ local function tickets(r)
             if enabled then
                 local k=name..":"..i
                 local f=field(515,y,80,k,n,6,true,G.amounts)
-                f.afterEdit=update
+                local deltaLabel=label(633,y,61,32,"",13,gold,"CENTER")
+                f.afterEdit=function() G.editPlan(); update() end
                 local function step(delta)
+                    G.editPlan()
                     local current=tonumber(f:GetText()) or 0
                     G.amounts[k]=tostring(math.min(100000,math.max(0,current+delta)))
                     G.render()
                 end
                 local minus=button(478,y,32,32,"-",function() step(-1) end)
                 local plus=button(600,y,32,32,"+",not reducing and function() step(1) end or nil)
-                local rest=button(660,y,111,32,"Use rest",not reducing and function()
+                local rest=button(698,y,78,32,"Use rest",not reducing and function()
+                    G.editPlan()
                     local a,left=G.plan(r,name)
                     if a then G.amounts[k]=tostring(math.max(0,left+a[i])); G.render() end
                 end or nil)
-                local clear=button(781,y,88,32,"Clear",function() G.amounts[k]="0"; G.render() end,"quiet")
+                local clear=button(781,y,88,32,"Clear",function() G.editPlan(); G.amounts[k]="0"; G.render() end,"quiet")
                 controls[#controls+1]=function(left)
                     local new=G.number(f:GetText())
-                    -- Changed rows show their preview odds in gold until saved.
+                    deltaLabel:SetText(not new and "?" or new~=n and string.format("%+d",new-n) or "")
                     chance:SetText(new and U.odds(new,total-n+new) or "—")
                     chance:SetTextColor(U.rgb(new~=n and gold or mint))
                     U.styleButton(minus,nil,new~=nil and new>0)
@@ -464,7 +469,9 @@ local function tickets(r)
     end
     if enabled then
         reset=btn(504,526,135,"Reset edits",function()
+            G.editPlan()
             for i in ipairs(r.bundles) do G.amounts[name..":"..i]=nil end
+            if not G.message or G.message=="" then G.notice("Edits discarded. Confirmed totals restored.",nil,true) end
             G.render()
         end)
         submit=btn(651,526,218,"Save tickets",function() G.savePlan(r,name,seq) end,"gold")
@@ -602,7 +609,7 @@ local function draftSetup(r)
     label(46,204,244,32,"Raffle settings",21,gold)
     -- Never reinterpret existing credits or a partially filled entry.
     if not next(r.people) and not next(r.imported or {}) and not r.startAt then
-        confirm("changeType",r.reagents and "Specific materials" or "Crafting reagents",307,198,210,function()
+        confirm("changeType",r.reagents and "Switch to specific materials" or "Switch to crafting reagents",307,198,210,function()
             if G.hasWork(r) or next(r.people) or next(r.imported or {}) or r.startAt or r.phase~="draft" then
                 return G.notice("Save or clear unfinished edits before changing the entry type.")
             end
@@ -715,8 +722,35 @@ local function draftSetup(r)
         button(556+(i-1)*80,322,76,28,method,function() d.handIn=method; redraw() end,d.handIn==method and "current" or "tab")
     end
     rect(556,360,316,1,theme.border,"BORDER")
-    label(556,366,140,26,"Timing (optional)",15,gold)
-    label(704,366,168,26,d.openMode=="time" and "Be online at that time" or "Uses your local time",12,d.openMode=="time" and gold or muted,"RIGHT")
+    label(556,366,140,26,"Timing (local time)",15,gold)
+    label(704,366,168,26,d.openMode=="time" and "Be online at opening" or "Optional",13,d.openMode=="time" and gold or muted,"RIGHT")
+    local function opening(now)
+        local h,mn=tonumber(d.openHour),tonumber(d.openMin)
+        if not h or h<1 or h>12 or not mn or mn<0 or mn>59 then return end
+        local t=date("*t",now)
+        return time({year=t.year,month=t.month,day=t.day+(d.day or 0),hour=h%12+(d.ampm=="PM" and 12 or 0),min=mn,sec=0})
+    end
+    local function duration()
+        local h,mn=tonumber(d.pauseHours),tonumber(d.pauseMins)
+        if h and mn and h>=0 and mn>=0 and mn<=59 and h*60+mn>0 then return h*60+mn end
+    end
+    local timingPreview
+    local function previewTime()
+        if not timingPreview then return end
+        local now=GetServerTime()
+        local at=opening(now)
+        local minutes=duration()
+        local text="Enter a valid opening time."
+        if at and at<=now then text="Choose a future opening time."
+        elseif at then
+            text="Opens "..date("%a %I:%M %p",at)
+            if d.pauseMode=="after" then
+                text=text..(minutes and ("  •  Pauses "..date("%a %I:%M %p",at+minutes*60)) or "  •  Check duration")
+            end
+        end
+        timingPreview:SetText(text)
+    end
+    local function editTime() f.rulesDraft=d; previewTime() end
     label(556,396,58,26,"Opens",13,white)
     button(616,394,126,28,"When I start",function() d.openMode="start"; redraw() end,d.openMode=="start" and "current" or "tab")
     button(748,394,124,28,"At a set time",function() d.openMode="time"; redraw() end,d.openMode=="time" and "current" or "tab")
@@ -724,20 +758,22 @@ local function draftSetup(r)
     if d.openMode=="time" then
         button(616,428,80,28,"Today",function() d.day=0; redraw() end,d.day==0 and "current" or "tab")
         button(702,428,96,28,"Tomorrow",function() d.day=1; redraw() end,d.day==1 and "current" or "tab")
-        field(616,462,46,"openHour","8",2,true,d).afterEdit=function() f.rulesDraft=d end
+        field(616,462,46,"openHour","8",2,true,d).afterEdit=editTime
         label(664,462,10,32,":",15,white,"CENTER")
-        field(676,462,46,"openMin","00",2,true,d).afterEdit=function() f.rulesDraft=d end
+        field(676,462,46,"openMin","00",2,true,d).afterEdit=editTime
         button(728,463,56,30,d.ampm,function() d.ampm=d.ampm=="AM" and "PM" or "AM"; redraw() end,"active")
-        pY=502
+        pY=499
+        timingPreview=label(556,566,316,18,"",13,muted,"RIGHT")
+        previewTime()
     end
     label(556,pY+2,58,26,"Pauses",13,white)
     button(616,pY,126,28,"Never",function() d.pauseMode="never"; redraw() end,d.pauseMode=="never" and "current" or "tab")
     button(748,pY,124,28,"After a time",function() d.pauseMode="after"; redraw() end,d.pauseMode=="after" and "current" or "tab")
     if d.pauseMode=="after" then
         local y=pY+34
-        field(616,y,46,"pauseHours","2",3,true,d).afterEdit=function() f.rulesDraft=d end
+        field(616,y,46,"pauseHours","2",3,true,d).afterEdit=editTime
         label(665,y,24,32,"h",13,muted)
-        field(692,y,46,"pauseMins","0",2,true,d).afterEdit=function() f.rulesDraft=d end
+        field(692,y,46,"pauseMins","0",2,true,d).afterEdit=editTime
         label(744,y,80,32,"min",13,muted)
     end
 
@@ -749,10 +785,8 @@ local function draftSetup(r)
         local now=GetServerTime()
         local startAt
         if d.openMode=="time" then
-            local h,mn=tonumber(d.openHour or ""),tonumber(d.openMin or "")
-            if not h or h<1 or h>12 or not mn or mn<0 or mn>59 then return G.notice("Enter an opening time such as 7 : 30, then AM or PM.") end
-            local t=date("*t",now)
-            startAt=time({year=t.year,month=t.month,day=t.day+(d.day or 0),hour=h%12+(d.ampm=="PM" and 12 or 0),min=mn,sec=0})
+            startAt=opening(now)
+            if not startAt then return G.notice("Enter an opening time such as 7 : 30, then AM or PM.") end
             if startAt<=now then return G.notice("Pick an opening time later than now.") end
             local saved=f.rulesDraft; f.rulesDraft=nil
             local busy=#r.bundles==0 or G.hasWork(r,f)
@@ -761,9 +795,8 @@ local function draftSetup(r)
         end
         local minutes
         if d.pauseMode=="after" then
-            local h,mn=tonumber(d.pauseHours or ""),tonumber(d.pauseMins or "")
-            if not h or not mn or h<0 or mn<0 or mn>59 or h*60+mn==0 then return G.notice("Enter how long entries stay open, for example 2 h 0 min.") end
-            minutes=h*60+mn
+            minutes=duration()
+            if not minutes then return G.notice("Enter how long entries stay open, for example 2 h 0 min.") end
         end
         if count>0 and G.confirm~="rates" then
             G.confirm="rates"; G.render()
@@ -1042,16 +1075,32 @@ local function results(r)
                         G.changed(r,"Reopened delivery for "..winner..".")
                     end,b.delivered and "active" or nil)
                 elseif b.delivered and mine then
-                    confirm("receipt"..i,"Confirm receipt",690,y,178,function()
-                        G.confirmDelivery(r,i)
-                    end)
+                    local key="receipt"..i
+                    if G.confirm==key then
+                        line(690,y,178,"Review receipt below",gold)
+                        label(46,512,452,61,"Received everything in "..b.title.."?",15,gold,"LEFT",true)
+                        note(540,509,329,34,r.demo and "Practice only. No receipt will be sent." or
+                            "The host will see your receipt. This delivery becomes final.")
+                        btn(540,548,201,"Received everything",function()
+                            if G.confirm~=key or G.board()~=r then return end
+                            G.confirm=nil
+                            G.confirmDelivery(r,i)
+                            G.render()
+                        end,"gold")
+                        btn(750,548,119,"Cancel",function() G.confirm=nil; G.render() end)
+                    else
+                        btn(690,y,178,"Confirm receipt",function()
+                            G.confirm=key
+                            G.notice("")
+                            G.render()
+                        end,"gold")
+                    end
                 else line(690,y,178,b.delivered and "Delivered" or "Awaiting delivery",b.delivered and mint or muted) end
             end
         end
     end
-    if G.confirm and G.confirm:match("^receipt%d+$") then
-        note(46,512,452,61,"Confirm only after receiving the entire prize. The host will see your receipt and cannot undo the delivery.")
-    elseif r.phase=="cancelled" then note(46,512,452,61,"This raffle was cancelled. The recorded entries are still available.")
+    if G.confirm and G.confirm:match("^receipt%d+$") then return end
+    if r.phase=="cancelled" then note(46,512,452,61,"This raffle was cancelled. The recorded entries are still available.")
     elseif r.pendingRoll then note(46,512,452,61,"Waiting for prize #"..r.pendingRoll.."."..(G.host(r) and " Use Draw controls to recover a missing roll." or " The host will record the roll."))
     elseif r.phase=="locked" and not G.host(r) then
         note(46,512,452,61,"The host draws each prize. Select a prize to check your eligible tickets.")
@@ -1198,11 +1247,16 @@ end
 -- Split long reports at record boundaries so they remain selectable in game.
 local function report(r)
     head("Copy report")
-    note(46,250,782,62,"Select the report below and press Ctrl+C. Paste it into a document to share with people who don’t use Guild Raffles. Nothing is sent automatically.")
+    line(46,250,665,"Select all text, then press Ctrl+C to copy this page. Nothing is sent automatically.",muted)
     local a=G.aux
     local raw=G.export(r)
     if a.section=="history" then
-        raw=r.title.." • History • "..r.host.."\n"..table.concat(historyLines(r),"\n")
+        local history=historyLines(r)
+        for i,record in ipairs(history) do
+            local stamp,body=record:match("^(%d+) (.*)$")
+            if stamp and #stamp<=10 then history[i]=date("%Y-%m-%d %H:%M",tonumber(stamp)).."  "..body end
+        end
+        raw=#history>0 and r.title.." • History • "..r.host.."\n"..table.concat(history,"\n") or ""
     elseif a.section=="prizes" then
         local lines={r.title.." • "..r.host.." • "..G.status(r)}
         for i,b in ipairs(r.bundles) do
@@ -1215,23 +1269,27 @@ local function report(r)
     end
     local pages={""}
     for s in raw:gmatch("[^\n]+") do
-        if #pages[#pages]+#s>7000 then pages[#pages+1]="" end
-        pages[#pages]=pages[#pages]..(pages[#pages]~="" and "   /   " or "")..s
+        if #pages[#pages]>0 and #pages[#pages]+#s+1>7000 then pages[#pages+1]="" end
+        pages[#pages]=pages[#pages]..(pages[#pages]~="" and "\n" or "")..s
     end
-    local offset=page("report",#pages,1,747,399)
+    local offset=page("report",#pages,1,747,250)
     local content=pages[offset+1]
-    G.aux.report=content
-    local ed=input(46,335,818,"report",content,#content+1)
-    btn(46,393,193,"Select report",function() ed:SetText(content); ed:SetFocus(); ed:HighlightText() end,"gold")
+    a.report=content
+    if content=="" then
+        note(46,347,818,54,"No history to copy.")
+    else
+        local ed=U.reportBox(46,331,818,158,content)
+        btn(46,508,193,"Select all text",function() ed:SetFocus(); ed:HighlightText() end,"gold")
+    end
     local function section(name)
         a.section=name
         G.offsets.report=1
         G.render()
     end
-    btn(252,393,152,"Entries & results",function() section(nil) end,not a.section and "active" or nil)
-    btn(420,393,152,"Prize list",function() section("prizes") end,a.section=="prizes" and "active" or nil)
-    btn(587,393,144,"History",function() section("history") end,a.section=="history" and "active" or nil)
-    note(46,451,795,77,"Copy one page at a time. Entries and history include player names. Prize list is for sharing the rewards alone. History covers the events retained on this character.")
+    btn(46,285,189,"Entries & results",function() section(nil) end,not a.section and "current" or "tab")
+    btn(241,285,153,"Prize list",function() section("prizes") end,a.section=="prizes" and "current" or "tab")
+    btn(400,285,144,"History",function() section("history") end,a.section=="history" and "current" or "tab")
+    note(256,499,608,60,"Entries and history include player names. Prize list shows the rewards and host. History includes only events saved on this character.")
 end
 
 
@@ -1736,8 +1794,8 @@ local function breakdown(r)
         line(46,y,382,qty.." "..m.unit)
         rect(46,y-3,382,1,theme.border)
         rect(488,y-3,380,1,theme.border)
-        line(488,y,204,math.floor(qty/m.rate).." tickets",mint)
-        if not r.reagents then line(699,y,169,qty%m.rate.." left over",muted) end
+        line(488,y,123,G.countLabel(math.floor(qty/m.rate),"ticket"),mint)
+        if not r.reagents then label(615,y,253,36,qty%m.rate.." "..m.unit.." left over",13,muted,"RIGHT",true) end
     end
     line(46,512,371,p.extra.." extra tickets",lilac)
 end

@@ -1,5 +1,5 @@
 local _, G = ...
-G.version="0.4.3"
+G.version="0.4.4"
 -- Wire compatibility tag. Bump only when Network.lua messages change.
 G.protocol="0.3.0"
 function G.copy(t)
@@ -366,7 +366,7 @@ end
 function G.savePlan(r,name,seq)
     if G.board()~=r or not r.people[name] or r.people[name].seq~=seq then return G.notice("Entries changed. Review Entries.") end
     local plan,left=G.plan(r,name)
-    if not plan or left<0 then return G.notice("Use whole numbers within your available tickets.") end
+    if not plan or left<0 then return G.notice("Use whole numbers within your available tickets.",nil,true) end
     if not G.host(r) then
         G.submitPlan(r,plan)
         return G.render()
@@ -973,7 +973,14 @@ function G.export(r)
     for _,s in ipairs(r.rules or {}) do lines[#lines+1]=s.rate.." "..s.unit.." per ticket" end
     for i,b in ipairs(r.bundles) do
         local _,n=G.entries(r,i)
-        lines[#lines+1]=i..". "..b.title.." — "..(G.winner(r,i) or "No winner").."  "..(b.roll or "-").."/"..n..(b.manual and " manual" or "")..(b.received and " receipt confirmed" or b.delivered and " delivered" or "")
+        local result
+        if b.roll then
+            result=(G.winner(r,i) or "No winner").."  "..b.roll.."/"..n..(b.manual and " manual" or "")
+                ..(b.received and " receipt confirmed" or b.delivered and " delivered" or "")
+        elseif r.phase=="cancelled" then result="Cancelled"
+        elseif r.phase=="done" then result="No winner"
+        else result=G.countLabel(n,"ticket").." • "..(r.phase=="draft" and "Draft" or "Not drawn yet") end
+        lines[#lines+1]=i..". "..b.title.." — "..result
         for _,item in ipairs(b.items) do lines[#lines+1]="  item "..item.id.." x"..item.qty end
         if b.contents~="" then lines[#lines+1]="  "..b.contents end
     end

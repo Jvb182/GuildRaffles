@@ -57,10 +57,15 @@ local function boards()
             ["Grisk Ironjaw"]=person(16,0,{[3]=8}),
         }}
     gear.people[me]=person(24,0,{[1]=4,[3]=8})
-    -- Draw the finished raffle with fixed rolls through the normal rules.
+    -- Let every practice player try the receipt step regardless of name order.
     gear.phase="locked"
     for i,roll in ipairs({2,3,9}) do
-        local _,total=G.entries(gear,i)
+        local rows,total=G.entries(gear,i)
+        if i==1 then
+            for _,row in ipairs(rows) do
+                if row.name==me then roll=math.min(row.first+1,row.last); break end
+            end
+        end
         if total>0 then G.record(gear,i,math.min(roll,total)) end
     end
     gear.bundles[1].delivered=true
