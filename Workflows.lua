@@ -1,5 +1,5 @@
 local _, G = ...
-G.version="0.4.2"
+G.version="0.4.3-dev"
 -- Wire compatibility tag. Bump only when Network.lua messages change.
 G.protocol="0.3.0"
 function G.copy(t)
@@ -143,8 +143,36 @@ function G.resolveEntry(r,raw,editing)
     return name,prior
 end
 
+-- Corrections and pre-existing unfinished point entries already have a
+-- total. Never reinterpret those totals as item counts after an upgrade.
+function G.countingReagents(r,f)
+    return r.reagents and not f.donor and not f.byPoints and
+        (f.reagentCounts~=nil or G.number(f.donated or "0",10000000)==0)
+end
+
+function G.reagentAmount(counts)
+    local sum,parts=0,{}
+    for i,tier in ipairs(G.reagentTiers) do
+        local raw=counts and counts["tier"..i]
+        local count=G.number((not raw or raw=="") and "0" or raw)
+        if not count then return nil,"Enter whole item counts up to 100,000." end
+        sum=sum+count*tier[2]
+        if count>0 then
+            parts[#parts+1]=tier[1]:match("^%S+").." "..count.." x "..tier[2]
+        end
+    end
+    if sum>100000 then return nil,"This delivery exceeds the 100,000 ticket limit." end
+    return sum,#parts>0 and table.concat(parts,", ") or nil
+end
+
+function G.entryAmount(r,f)
+    if G.countingReagents(r,f) then return G.reagentAmount(f.reagentCounts) end
+    return G.number(f.donated or "0",10000000)
+end
+
 -- New receipts add to the balance. Only an explicit edit can replace totals.
-function G.post(r,raw,units,extra,editing,material,mail,actor)
+function G.post(r,raw,units,extra,editing,material,mail,actor,detail)
+    if mail and not G.features.mailCredits then return nil,"Mail credits are disabled." end
     if not G.editable(r) then return nil,"Entries are locked." end
     if mail and r.imported and r.imported[mail] then return nil,"This letter was already credited." end
     local name=G.ledgerName(raw)
@@ -167,6 +195,7 @@ function G.post(r,raw,units,extra,editing,material,mail,actor)
     local updates={[name]=p}
     if prior~=name then updates[prior]=false end
     local text=(actor and actor.." • " or "")..(mail and "Mail • " or "")..(prior~=name and prior.." to " or "")..name.." • "..(rule and rule.unit or r.unit).." "..old.." to "..nextUnits.." • bonus "..oldExtra.." to "..p.extra
+    if detail then text=text.." • "..detail end
     local ok,err,excess=creditChange(r,updates,text,mail)
     if not ok then return nil,err,nil,excess end
     if mail then r.imported=r.imported or {}; r.imported[mail]=true end
@@ -199,6 +228,9 @@ end
 
 function G.rulePreview(r,a)
     if r.phase~="draft" or r.inherited then return nil,"Rules are fixed." end
+    if r.reagents and (a.count~=0 or a.unit~=G.reagentUnit or G.number(a.rate)~=1) then
+        return nil,"Reagent raffles use fixed ticket rates."
+    end
     local trial={people=r.people,rules={}}
     local used={}
     for i=0,a.count do
@@ -243,6 +275,9 @@ end
 
 function G.settings(r,title,unit,rate,ruleIndex)
     if r.phase~="draft" or r.inherited then return nil,"Rules are fixed after opening." end
+    if r.reagents and (ruleIndex~=0 or unit~=G.reagentUnit or G.number(rate)~=1) then
+        return nil,"Reagent raffles use fixed ticket rates."
+    end
     local checked,err=G.new(title,unit,rate,r.id)
     if not checked then return nil,err end
     local old=ruleIndex==0 and r or (r.rules or {})[ruleIndex]
@@ -400,7 +435,7 @@ function G.cloneBoard(r,takeover)
         if prior then return G.go(G.key(prior),"Organize") end
         if G.db.openedTransfers and G.db.openedTransfers[key] then return G.notice("This transfer was already opened.") end
     end
-    local new=G.create(r.title,r.unit,r.rate)
+    local new=G.create(r.title,r.unit,r.rate,r.reagents)
     if not new then return end
     if takeover then G.page="Organize" end
     new.rules,new.unique,new.handIn=G.copy(r.rules),r.unique,r.handIn
@@ -512,7 +547,7 @@ function G.redraw(r,i)
 end
 
 -- Read attachment metadata only while the mailbox is open. No collection,
--- mail body access or outgoing mail. Matching item names must be exact.
+-- mail body access or outgoing mail. Named rules match exact names.
 --
 -- Expiry is an estimate, not a unique letter ID. Keep a distinct import
 -- receipt for each credit, including identical letters in the same second.
@@ -578,6 +613,34 @@ local function candidate(row,c)
         end
     end
     return {credit=c,gap=gap,similar=similar,extra=c.count-row.count}
+end
+
+-- Multiple raffles can use the same mailbox. A matching receipt from a
+-- different event warrants review, even if this event has no credits yet.
+local function otherReagentReceipts(r)
+    local receipts={}
+    for _,board in pairs(G.db.boards) do
+        if board~=r and G.host(board) then
+            for token,info in pairs(board.imported or {}) do
+                if type(info)=="table" and info.id then
+                    local sender,expiry=token:match("^mail:(.+):%d+:(%d+):%d+")
+                    if sender then
+                        local key=(G.identity(sender) or sender)..":"..info.id
+                        receipts[key]=receipts[key] or {}
+                        table.insert(receipts[key],{expires=tonumber(expiry),stacks=info.stacks,seconds=info.seconds})
+                    end
+                end
+            end
+        end
+    end
+    return function(row)
+        for _,c in ipairs(receipts[row.sender..":"..row.id] or {}) do
+            if within(row.stacks,c.stacks) and (math.abs(row.expires-c.expires)<=MAIL_DRIFT_REVIEW
+                or row.seconds==c.seconds) then
+                return "Similar mail was credited in another raffle. Verify it is a different delivery."
+            end
+        end
+    end
 end
 
 -- Prefer whole-stack matches. If a partial letter would consume the only
@@ -758,6 +821,10 @@ local function matchGroup(results,credited,legacy)
     for _,row in ipairs(results) do
         row.noCandidates=#row.matches==0
         row.matches,row.match=nil,nil
+        if row.reagent then
+            row.duplicate=row.review or row.otherRaffle
+            row.review=row.duplicate or row.reason
+        end
     end
 end
 
@@ -775,26 +842,49 @@ function G.matchMail(r,results)
 end
 
 function G.mailRows(r)
+    if not G.features.mailCredits then return {},"Mail credits are disabled." end
     if not G.prefs.mail then return {},"Mail preview is off. Turn it on here or in Settings." end
     if not (MailFrame and MailFrame:IsShown() and GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then
         return {},"Open your mailbox first, then click Scan."
     end
     local results,now={},GetServerTime()
+    local member=r.reagents and G.reagentRoster()
+    local outside=r.reagents and otherReagentReceipts(r)
     for i=1,GetInboxNumItems() do
         local _,_,sender,_,_,cod,daysLeft,has,_,returned=GetInboxHeaderInfo(i)
         if has and not returned and (cod or 0)==0 and type(daysLeft)=="number" and G.ledgerName(sender) then
             local expires=math.floor(now+daysLeft*86400+0.5)
+            local senderError
+            if member then
+                local full,reason=member(sender)
+                sender,senderError=full or sender,reason
+            end
             local byRule,order={},{}
             for j=1,ATTACHMENTS_MAX_RECEIVE or 16 do
                 local name,id,_,count=GetInboxItem(i,j)
-                if name and id and count and count>0 then
-                    local rule
-                    if name:lower()==r.unit:lower() then rule=0 end
-                    for k,s in ipairs(r.rules or {}) do if s.unit:lower()==name:lower() then rule=k end end
+                if r.reagents and (name or id or (count or 0)>0) and not (id and count and count>0) then
+                    return {},"Attachments are still loading. Scan again in a moment."
+                end
+                if (name or r.reagents) and id and count and count>0 then
+                    local rule,info
+                    if r.reagents then
+                        -- Keep each item separate, even when another attachment
+                        -- has the same color, count or ticket value.
+                        if not byRule[id] then info=G.reagentInfo(id,i,j) end
+                        if info or byRule[id] then rule=id end
+                    else
+                        if name:lower()==r.unit:lower() then rule=0 end
+                        for k,s in ipairs(r.rules or {}) do if s.unit:lower()==name:lower() then rule=k end end
+                    end
                     if rule then
                         local row=byRule[rule]
                         if not row then
                             row={sender=sender,id=id,unit=name,count=0,stacks={},rule=rule,inbox=i,expires=expires,seconds=expires-now}
+                            if info then
+                                row.reagent,row.unit=true,name or ("Item #"..id)
+                                row.tier,row.rate,row.quality=info.tier,info.rate,info.quality
+                                row.blocked,row.reason=senderError~=nil or info.blocked,senderError or info.reason
+                            end
                             byRule[rule]=row
                             order[#order+1]=row
                         end
@@ -806,11 +896,16 @@ function G.mailRows(r)
             for _,row in ipairs(order) do
                 table.sort(row.stacks)
                 row.key=mailToken(sender,row.rule,expires,row.count)
+                if row.reagent then
+                    row.tickets=row.rate and row.count*row.rate
+                    row.otherRaffle=outside(row)
+                end
                 results[#results+1]=row
             end
         end
     end
     G.matchMail(r,results)
+    if r.reagents then return results,"Guild reagents only. Review uncertain items and senders before crediting." end
     return results,"Exact item names only. Each row covers one material in one letter."
 end
 
@@ -819,6 +914,8 @@ end
 function G.sameMailRow(a,b)
     if a.inbox~=b.inbox or a.sender~=b.sender or a.rule~=b.rule or a.count~=b.count
         or a.id~=b.id or a.matched~=b.matched or a.review~=b.review or #a.stacks~=#b.stacks
+        or a.reason~=b.reason or a.blocked~=b.blocked or a.rate~=b.rate or a.quality~=b.quality
+        or a.reagent~=b.reagent or a.otherRaffle~=b.otherRaffle
         or (a.done and not b.review)
         or (math.abs(a.expires-b.expires)>MAIL_JITTER and a.seconds~=b.seconds) then return false end
     for i,n in ipairs(a.stacks) do if b.stacks[i]~=n then return false end end
@@ -827,14 +924,23 @@ end
 
 -- Credit one scanned letter from a fresh scan. Remember its stacks and the
 -- letters from the same sender beside it, for later scans.
-function G.creditMail(r,row,list,reviewed)
+function G.creditMail(r,row,list,reviewed,overrideRate)
+    if not G.features.mailCredits then return nil,"Mail credits are disabled." end
     if row.done or (row.review and not reviewed) then return nil,"Review this letter first." end
+    local units,material,detail,tier,rate=row.count,row.rule
+    if r.reagents then
+        if not row.reagent or not G.host(r) or not G.prefs.mail then return nil,"Reopen the host mail preview." end
+        units,tier,rate=G.reagentAward(row,reviewed,overrideRate)
+        if not units then return nil,tier end
+        material=0
+        detail=row.count.." x "..row.unit.." (#"..row.id..") • "..tier.." x "..rate.." = "..units.." tickets"
+    elseif row.reagent then return nil,"Rules changed. Scan again." end
     local token,n=row.key,1
     while r.imported and r.imported[token] do
         n=n+1
         token=row.key..":copy:"..n
     end
-    local ok,err,name=G.post(r,row.sender,row.count,0,nil,row.rule,token)
+    local ok,err,name=G.post(r,row.sender,units,0,nil,material,token,nil,detail)
     if not ok then return nil,err end
     local near,group={},{}
     local competes=not row.noCandidates
@@ -847,10 +953,14 @@ function G.creditMail(r,row,list,reviewed)
             end
         end
     end
-    r.imported[token]={stacks=row.stacks,near=near,seconds=row.seconds}
+    r.imported[token]={stacks=row.stacks,near=near,seconds=row.seconds,id=row.id,rate=rate,tier=tier}
     -- If the row had no candidate receipt and its new receipt cannot fit
     -- any other row, no existing pairing can change.
     if #group==1 or not competes then markMatch(row) else G.matchMail(r,group) end
+    if row.reagent then
+        row.duplicate=row.review
+        row.creditedRate,row.creditedTier,row.tickets=rate,tier,units
+    end
     -- Only the row we actually posted in this snapshot is known to be paid.
     row.done=true
     return true,nil,name
@@ -859,6 +969,7 @@ end
 function G.export(r)
     local lines={r.title.." / "..G.status(r).." / host "..r.host,
         r.unique and "One win per player" or "Repeat wins allowed",r.rate.." "..r.unit.." per ticket"}
+    if r.reagents then lines[3]="Farmable crafting reagents, tickets per item • "..G.reagentRates end
     for _,s in ipairs(r.rules or {}) do lines[#lines+1]=s.rate.." "..s.unit.." per ticket" end
     for i,b in ipairs(r.bundles) do
         local _,n=G.entries(r,i)

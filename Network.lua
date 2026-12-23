@@ -19,6 +19,19 @@ end
 -- instruction in one of the 16 shared log slots when the host sets a method.
 -- Actual audit records always start with a timestamp.
 local handInNotes={Mail="Hand-in by mail",Trade="Hand-in by trade",Either="Hand-in by mail or trade"}
+-- Older builds preserve this readable policy as an ordinary log line.
+local reagentNote="Guild crafting reagents per item - White 1, Green 2, Blue 5, Scarce 10"
+-- 0.4.2 kept the marker as the first history entry on a received
+-- raffle. Restore the flag before comparing snapshots, even if the
+-- next snapshot skips revisions. Never infer policy from the unit alone.
+function G.restoreReagentPolicy(r)
+    if r.reagents or not r.history or r.history[1]~=reagentNote then return end
+    if r.rate~=1 or r.unit~=G.reagentUnit or #(r.rules or {})~=0 then return end
+    r.reagents=true
+    table.remove(r.history,1)
+    return true
+end
+
 function G.pack(r)
     local lines = { table.concat({ r.id, r.rev, r.phase, r.title, r.unit, r.rate }, "^") }
     lines[#lines+1]=table.concat({"M",r.paused and 1 or 0,r.deadline or 0,r.unique and 1 or 0,r.round or 0,r.assistant or "",r.handoff or "",r.reminder or 0,r.startAt or 0,r.window or 0,r.offer or ""},"^")
@@ -26,7 +39,8 @@ function G.pack(r)
     local history=r.history or {}
     local note=handInNotes[r.handIn]
     if note then lines[#lines+1]="L^"..note end
-    local limit=note and 15 or 16
+    if r.reagents then lines[#lines+1]="L^"..reagentNote end
+    local limit=16-(note and 1 or 0)-(r.reagents and 1 or 0)
     for i=math.max(1,#history-limit+1),#history do lines[#lines+1]="L^"..history[i] end
     for i, b in ipairs(r.bundles) do
         lines[#lines+1] = table.concat({ "B", b.title, b.category, b.contents, itemsText(b), b.roll or 0, b.roll and (b.order or i) or 0, b.attempt or 0, b.delivered and 1 or 0, b.manual and 1 or 0, b.deliveryRev or 0, b.received and 1 or 0 }, "^")
@@ -128,6 +142,7 @@ local function parse(host, text)
             break
         end
     end
+    if r.history[1]==reagentNote then assert(G.restoreReagentPolicy(r)) end
     if r.phase == "draft" then assert(G.advance(r)) end
     local total=0
     for n in pairs(r.people) do local _,earned=G.balance(r,n); total=total+earned end
@@ -155,7 +170,7 @@ local function consistent(old, current)
     if (old.window or 0)>current.window or (old.round or 0)>(current.round or 0) or old.unique~=current.unique or old.rev > current.rev or old.title ~= current.title or old.rate ~= current.rate
         or old.unit ~= current.unit or #old.bundles ~= #current.bundles then return false end
     if old.rev == current.rev then return G.pack(old) == G.pack(current) end
-    if old.handIn~=current.handIn or #(old.rules or {})~=#current.rules then return false end
+    if old.reagents~=current.reagents or old.handIn~=current.handIn or #(old.rules or {})~=#current.rules then return false end
     for i,rule in ipairs(old.rules or {}) do
         local other=current.rules[i]
         if rule.unit~=other.unit or rule.rate~=other.rate then return false end

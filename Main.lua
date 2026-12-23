@@ -64,6 +64,8 @@ local function cachedMembers()
     return names,complete
 end
 
+G.guildRoster=cachedMembers
+
 function G.rosterMatches(first)
     if not G.guild() then return {} end
     local names,complete=cachedMembers()
@@ -165,10 +167,10 @@ end
 function G.notice(text,ticketSaved)
     G.message = text
     G.ticketSaved = ticketSaved
-    if G.feedback then G.feedback:SetText(text) end
+    if G.feedback then G.showNotice(text) end
 end
 
-function G.go(key, page)
+function G.go(key, page, helpOrigin)
     -- Session-only plans stay local until the player explicitly submits.
     local previous=G.board()
     if previous and G.plans and G.accepting(previous) and not G.pendingByKey[G.current] then
@@ -179,6 +181,7 @@ function G.go(key, page)
     G.inspect, G.person = nil,nil
     G.amounts, G.proxy, G.offsets, G.form, G.confirm = {}, nil, {}, {}, nil
     G.sub,G.search,G.aux,G.batchReview=nil,{}, {},nil
+    if page=="Guide" or page=="Settings" then G.aux.helpOrigin=helpOrigin end
     local board=G.board()
     local cached=board and G.plans and G.plans[key]
     if cached and cached.window==(board.window or 0) and G.accepting(board) then
@@ -191,6 +194,7 @@ function G.go(key, page)
         elseif G.accepting(board) and G.balance(board,G.me)>0 then G.page="Tickets" end
     elseif not key and not page and G.listView then
         G.search.raffles,G.offsets.boards=G.listView.search,G.listView.page
+        G.aux.previewKey=G.listView.key
         G.listView=nil
     end
     if board and board.host==G.me and (board.phase=="open" or board.phase=="draft") then
@@ -224,7 +228,7 @@ function G.changed(r, info)
     if G.current == G.key(r) or not G.current then G.render() end
 end
 
-function G.create(title, unit, rate)
+function G.create(title, unit, rate, reagents)
     if not G.guild() then return G.notice(G.guildUnavailable()) end
     if #G.db.order>=30 then
         local drafts=0
@@ -235,8 +239,10 @@ function G.create(title, unit, rate)
     repeat
         id=tostring(GetServerTime())..string.format("%04d",math.random(0,9999))
     until not G.db.boards[G.me..":"..id]
+    if reagents then unit,rate=G.reagentUnit,1 end
     local r, err = G.new(title, unit, rate, id)
     if not r then return G.notice(err) end
+    if reagents then r.reagents,r.handIn=true,"Mail" end
     G.activeOnly,G.pastOnly=nil,nil
     if not G.remember(r) then return end
     G.go(G.key(r), "PrizeSetup")
@@ -269,6 +275,7 @@ local function changeGuild()
     if last and (last.phase=="done" or last.phase=="cancelled") then db.latestResult=db.hosted end
     db.finalKey,db.hosted=nil,nil
     for _,r in pairs(db.boards) do
+        if not G.host(r) then G.restoreReagentPolicy(r) end
         for i,b in ipairs(r.bundles) do
             if b.roll and not b.order then b.order=i; b.winner=G.winner(r,i) end
         end

@@ -1,7 +1,7 @@
 -- Run from Guild Raffles with the sibling Taskboard WoW Forever test fixture.
 QB_TEST_ROOT = "../taskboard/tests/"
 local Mock = dofile(QB_TEST_ROOT .. "wowmock.lua")
-local function client(name, saved, guild, legacy)
+local function client(name, saved, guild, legacy, testMail)
     local m = Mock.new({ name=name })
     local env, G = m.env, {}
     m.guild = guild or {name="Moonwatch",id=101}
@@ -27,6 +27,7 @@ local function client(name, saved, guild, legacy)
     for line in io.lines("GuildRaffles.toc") do
         local file = line:match("^([%a]+%.lua)")
         if file then setfenv(assert(loadfile(file)),env)("GuildRaffles",G) end
+        if file=="Raffle.lua" and testMail then G.features.mailCredits=true end
     end
     local render = G.render
     G.render = function()
@@ -34,6 +35,11 @@ local function client(name, saved, guild, legacy)
         local controls, visual = {}, {}
         local function check(set, x,y,right,bottom,name)
             assert(x>=0 and y>=59 and right<=920 and bottom<=584,"outside board: "..name)
+            local window=env.GuildRafflesWindow
+            if window and window.leftPage:IsShown() then
+                local fold=window.leftPage:GetWidth()-20
+                assert(right<=fold-6 or x>=fold+6,"crosses binding: "..name.." at "..x.." to "..right.." seam "..fold)
+            end
             for _,box in ipairs(set) do
                 assert(x>=box.right or y>=box.bottom or right<=box.x or bottom<=box.y,
                     "overlap: "..box.name.." and "..name)
@@ -78,6 +84,11 @@ local function client(name, saved, guild, legacy)
         error("missing field " .. key)
     end
     return m
+end
+
+-- Only the deferred inbox tests opt into the feature, before Help loads.
+local function mailClient(name,saved)
+    return client(name,saved,nil,nil,true)
 end
 
 do
@@ -730,7 +741,7 @@ do
         assert(not grip:GetScript("OnUpdate"))
     end
     m.type("title","Spring draw")
-    drag(230,0)
+    drag(w:GetWidth()/4,0)
     assert(w:GetScale()==1.25 and value(m,"title")=="Spring draw")
     local _,_,_,x,y=w:GetPoint()
     assert(x*1.25==100 and y*1.25==600)
@@ -739,10 +750,10 @@ do
     drag(0,1000)
     assert(w:GetScale()==.75)
     drag(3000,0)
-    assert(w:GetScale()*622<=1056)
+    assert(w:GetScale()*w:GetHeight()<=1056)
     m.env.UIParent:SetSize(600,400)
     m.Fire("DISPLAY_SIZE_CHANGED")
-    assert(w:GetScale()*920<=576 and w:GetScale()*622<=376)
+    assert(w:GetScale()*w:GetWidth()<=576 and w:GetScale()*w:GetHeight()<=376)
     m.env.UIParent:SetSize(1920,1080)
     grip:Click("RightButton")
     assert(w:GetScale()==1 and w:GetPoint()=="CENTER" and not m.G.prefs.windowScale)
@@ -1281,6 +1292,29 @@ local function confirmAction(m,name)
     m.click(name)
     m.click("Confirm")
 end
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Create draft")
+    local live=g.board()
+    assert(g.bundle(live,1,"Gift",1,"A prize"))
+    assert(g.advance(live))
+    g.changed(live)
+    h.click("More")
+    assert(not visibleText(h,"Discard draft"))
+    g.create("Spring draft","Linen Cloth",5)
+    local draft=g.board()
+    local key=g.key(draft)
+    assert(g.credit(draft,"Aster Moon",20,0))
+    tool(h,"Discard draft")
+    assert(g.db.boards[key]==draft and g.message:find("Spring draft") and visibleText(h,"Confirm"))
+    h.click("Prizes")
+    assert(not visibleText(h,"Confirm") and g.db.boards[key]==draft)
+    h.click("More"); confirmAction(h,"Discard draft")
+    assert(not g.db.boards[key] and not g.db.forms[key] and #g.db.order==1)
+    assert(g.db.boards[g.key(live)]==live and g.accepting(live))
+    print("PASS More discards only the selected draft after confirmation and leaves live raffles alone")
+end
 -- Draft Setup timing: open in about `start` minutes (clock time picker), pause after `pause` minutes.
 local function schedule(m,start,pause,save)
     if start and start>0 then
@@ -1381,6 +1415,43 @@ do
     assert(re.G.page=="Guide")
     print("PASS character settings persistence and guide on startup")
 end
+do
+    local old=mailClient("Willow Stone")
+    old.open("new"); old.click("Create draft")
+    local board=old.G.board()
+    local key=old.G.key(board)
+    old.G.prefs.mail=true
+    local token="mail:Aster Moon:0:100000:20"
+    assert(old.G.post(board,"Aster Moon",20,0,nil,0,token))
+    local h=client("Willow Stone",old.env.GuildRafflesDB)
+    local g=h.G
+    local r=g.db.boards[key]
+    assert(not g.features.mailCredits and g.prefs.mail and r.imported[token])
+    h.open("settings")
+    assert(not visibleText(h,"Mail preview") and not visibleText(h,"Mail • On"))
+    h.click("Help")
+    assert(not visibleText(h,"Mail donations") and visibleText(h,"Checking donations"))
+    g.go(key,"Organize")
+    assert(not visibleText(h,"Mail") and visibleText(h,"History"))
+    h.click("More")
+    assert(not visibleText(h,"Import mail"))
+    g.tool("Mail")
+    assert(not visibleText(h,"Scan") and not visibleText(h,"Turn on mail preview"))
+    local reads=0
+    h.env.MailFrame={IsShown=function() return true end}
+    h.env.GetInboxNumItems=function() reads=reads+1; return 0 end
+    h.env.GetInboxHeaderInfo,h.env.GetInboxItem=error,error
+    assert(#g.mailRows(r)==0)
+    local row={sender="Aster Moon",rule=0,count=20,key=token..":copy:2",stacks={20}}
+    g.aux.mail={row}
+    g.creditAllMail(r)
+    assert(not g.creditMail(r,row,{row},true))
+    assert(not g.post(r,row.sender,20,0,nil,0,row.key))
+    assert(reads==0 and r.people[row.sender].donated==20 and r.imported[token])
+    assert(g.post(r,row.sender,3,0) and r.people[row.sender].donated==23)
+    print("PASS disabled inbox preserves old receipts, blocks scans and mail credits, and allows manual entries")
+end
+
 -- A fake mailbox. Each letter: {sender, days (left), cod, returned, items={{name,id,count},...}}.
 local function inbox(m,letters)
     local reads={n=0}
@@ -1402,7 +1473,7 @@ end
 do
     local donor="Aster Moon"
     local function setup()
-        local h=client("Willow Stone")
+        local h=mailClient("Willow Stone")
         h.open("new"); h.click("Create draft")
         local g=h.G
         local r,letters=g.board(),{}
@@ -1443,7 +1514,7 @@ do
         h.click("Scan"); confirmAction(h,"Credit")
         h.click("Review"); confirmAction(h,"Add separate delivery")
         assert(r.people[donor].donated==40 and g.aux.mail[1].matched and g.aux.mail[2].done)
-        local re=client("Willow Stone",h.env.GuildRafflesDB)
+        local re=mailClient("Willow Stone",h.env.GuildRafflesDB)
         inbox(re,letters)
         local rows=re.G.mailRows(re.G.db.boards[g.key(r)])
         assert(rows[1].matched and rows[2].matched and rows[1].review and rows[2].review)
@@ -1547,7 +1618,7 @@ do
 end
 
 do
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new")
     h.click("Create draft")
@@ -2046,8 +2117,8 @@ end
 -- Reproduce the ten 0.2.0 workflow regressions with actual UI controls.
 do
 local function decide(m,name) confirmAction(m,name) end
-local function draft()
-    local h=client("Spring Bloom")
+local function draft(makeClient)
+    local h=(makeClient or client)("Spring Bloom")
     h.open("new"); h.click("Create draft")
     h.click("+ Add prize")
     h.type("prize","Pet pack"); h.type("contents","Macaw"); h.click("Save prize")
@@ -2196,7 +2267,7 @@ for _,action in ipairs({"Undo last credit","Remove player"}) do
     check(action.." preserves an unrelated unfinished entry",g.form.player=="Cloud Rain" and g.form.donated=="53","Units after operation = "..g.form.donated)
 end
 do
-    local h,g,r=draft()
+    local h,g,r=draft(mailClient)
     h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
     -- Two identical letters sent seconds apart, as when a donation needs a second mail.
     local letters={
@@ -2321,7 +2392,7 @@ do
 end
 
 do
-    local h,g,r=draft()
+    local h,g,r=draft(mailClient)
     h.open("settings"); h.click("Mail • Off")
     g.go(g.key(r),"Organize")
     local letters={{sender="Anise Seed",days=29.9,items={{"Linen Cloth",2589,20}}}}
@@ -2347,7 +2418,7 @@ do
 end
 
 do
-    local h,g,r=draft()
+    local h,g,r=draft(mailClient)
     h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
     local now=h.env.GetServerTime()
     local function stacks(n) local t={} for k=1,n do t[k]={"Linen Cloth",2589,20} end return t end
@@ -2376,7 +2447,7 @@ do
     check("The second letter now matches its credit",g.aux.mail[1].matched and g.aux.mail[1].review,"Missing receipt")
 end
 do
-    local h,g,r=draft()
+    local h,g,r=draft(mailClient)
     h.open("settings"); h.click("Mail • Off"); g.go(g.key(r),"Organize")
     local now=h.env.GetServerTime()
     -- Two identical letters one second apart, both credited, then rescanned.
@@ -3207,7 +3278,7 @@ end
 -- Rows sent to review are allowed either way: a careful host checks them.
 local function mailFuzz(seed,steps,report,realistic)
     math.randomseed(seed)
-    local h=client("Spring Bloom")
+    local h=mailClient("Spring Bloom")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3478,7 +3549,7 @@ end
 
 -- Credit all credits plain rows only and leaves review rows alone.
 do
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3510,7 +3581,7 @@ do
 end
 
 do
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3529,7 +3600,7 @@ do
 end
 
 do
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3549,7 +3620,7 @@ do
 end
 
 do
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3573,7 +3644,7 @@ do
 end
 
 do
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3610,7 +3681,7 @@ end
 
 do
     -- Different stack sizes from the same donor cannot consume one another's receipts.
-    local h=client("Willow Stone")
+    local h=mailClient("Willow Stone")
     local g=h.G
     h.open("new"); h.click("Create draft")
     local r=g.board()
@@ -3630,4 +3701,287 @@ do
     h.click("Scan")
     for _,row in ipairs(g.aux.mail) do assert(row.matched and row.review and not row.done) end
     print("PASS distinct stack sizes from one sender avoid repeat matching")
+end
+
+-- Panel navigation must reflect the actual entry point, even for tools
+-- reachable from both a tab and More. No navigation click may post a credit.
+do
+    local h=mailClient("Willow Stone")
+    local g=h.G
+    local function atLeft(caption,x)
+        for _,f in ipairs(h.frames) do
+            if f.caption and f:IsVisible() and f.caption:GetText()==caption then
+                local _,_,_,left,top=f:GetPoint()
+                assert(left==x and -top>=200 and -top<=206,caption.." misplaced")
+                return
+            end
+        end
+        error("Missing trail button "..caption)
+    end
+    h.open("new"); h.click("Create draft")
+    local r=g.board()
+    h.click("+ Add prize"); atLeft("< Prizes",47)
+    h.type("prize","First prize"); h.type("contents","Gift")
+    h.click("Search bags"); atLeft("< Editor",46)
+    h.click("< Editor"); h.click("Save prize")
+    h.click("Reorder or duplicate"); atLeft("< Prizes",46); h.click("< Prizes")
+    h.click("Preview prizes"); atLeft("< Prizes",373); h.click("< Prizes")
+    assert(g.activate(r)); g.changed(r)
+    h.click("Setup"); h.click("See rules and rates"); atLeft("< Setup",46)
+    h.click("< Setup"); assert(g.sub=="Setup")
+    h.click("Review entries"); atLeft("< Setup",46); h.click("< Setup")
+    h.click("Entries"); h.click("Announce"); atLeft("< Entries",46); h.click("< Entries")
+    h.click("Mail"); atLeft("< Entries",46)
+    h.click("Settings"); h.click("Help"); h.click("Mail preview")
+    assert(g.board()==r and g.sub=="Mail" and not g.aux.mail)
+    h.click("< Entries"); assert(g.page=="Organize")
+    tool(h,"Import mail"); atLeft("< More",46)
+    h.click("< More"); assert(g.page=="Tools" and not g.sub)
+    h.click("Import mail"); h.click("Turn on mail preview")
+    local letters={{sender="Aster Moon",days=29,items={{r.unit,2589,20}}}}
+    inbox(h,letters)
+    h.click("Scan"); confirmAction(h,"Credit"); h.click("Scan"); h.click("Check credit")
+    h.click("View history"); atLeft("< More",46); h.click("Check credit")
+    assert(g.aux.reviewMail==1 and not g.confirm)
+    h.click("Add separate delivery"); h.click("Mail preview")
+    assert(not g.confirm and not g.aux.reviewMail and r.people["Aster Moon"].donated==20)
+    h.click("Check credit"); h.click("View history"); confirmAction(h,"Undo last credit")
+    h.click("Mail preview")
+    assert(not g.aux.mail and not g.aux.reviewMail and not next(r.people))
+    print("PASS upper-left breadcrumbs preserve origin, clear confirmation and discard a stale preview after undo")
+end
+
+do
+    local m=client("Rowan Vale")
+    m.open("demo")
+    local w=m.env.GuildRafflesWindow
+    local function book(split,active)
+        assert(w.leftPage:IsShown()==split and w.rightPage:IsShown()==split and w.paper:IsShown()~=split)
+        if split then assert(w.leftPage:GetWidth()+w.rightPage:GetWidth()==960) end
+        local selected=0
+        for _,button in ipairs(m.frames) do
+            if button.glyph and button:IsVisible() and button:GetWidth()==68 then
+                assert(button.caption:GetText()==active,button.caption:GetText())
+                selected=selected+1
+            end
+        end
+        assert(selected==1)
+    end
+    book(true,"Events")
+    local hits={}
+    for _,b in ipairs(m.frames) do
+        if b.caption and b:IsVisible() and b.caption:GetText()=="" then
+            local _,_,_,x,y=b:GetPoint()
+            if x==38 then hits[#hits+1]={b=b,y=y} end
+        end
+    end
+    table.sort(hits,function(a,b) return a.y>b.y end)
+    assert(#hits==3)
+    hits[2].b:Click()
+    assert(not m.G.board() and m.G.db.boards[m.G.aux.previewKey].title=="Winter Cloth Drive")
+    m.click("View")
+    assert(m.G.board().title=="Winter Cloth Drive")
+    book(true,"My tickets")
+    m.click("More"); book(true,"More")
+    m.click("History"); book(false,"More")
+    m.click("< Raffles"); book(true,"Events")
+    m.click("Player ledger"); book(true,"Entries")
+    assert(m.G.board().title=="Winter Cloth Drive")
+    m.click("< Raffles"); m.click("Rules & rates")
+    assert(m.G.sub=="Rules" and m.G.board().title=="Winter Cloth Drive")
+    m.click("< Raffles")
+    m.click("New"); book(true,"New")
+    m.click("Settings"); book(true,"Settings")
+    m.click("Help"); book(true,"Help")
+    assert(#m.sent==0)
+    print("PASS book tabs, row preview, page switching and single-sheet history without traffic")
+end
+
+do
+    local h=client("Willow Stone")
+    local g=h.G
+    h.open("new"); h.click("Crafting reagents"); h.click("Create draft")
+    local r=g.board()
+    h.click("Setup"); h.click("Trade"); h.click("Save settings")
+    assert(r.handIn=="Trade" and g.handInText(r)=="Trade materials to the host")
+    h.click("Entries")
+    assert(visibleText(h,"Use points") and not visibleText(h,"Mail"))
+    h.type("player","Aster Moon")
+    h.type("tier1","10"); h.type("tier2","3"); h.type("tier3","2"); h.type("tier4","1")
+    h.type("extra","4")
+    assert(visibleText(h,"36 reagent points   /   36 tickets before bonuses"))
+    h.click("Use points")
+    assert(visibleText(h,"Use points") and g.hasWork(r))
+    h.click("Help")
+    assert(visibleText(h,"v"..g.version))
+    h.click("Settings"); h.click("Entries")
+    assert(g.board()==r and g.page=="Organize" and g.entryAmount(r,g.form)==36)
+    h.click("Add entry")
+    assert(g.balance(r,"Aster Moon")==40 and r.people["Aster Moon"].donated==36)
+    assert(r.history[#r.history]:find("White 10 x 1, Green 3 x 2, Blue 2 x 5, Scarce 1 x 10",1,true))
+    assert(not g.hasWork(r))
+    h.click("History"); confirmAction(h,"Undo last credit")
+    assert(not r.people["Aster Moon"])
+    h.click("Entries"); h.type("tier4","10001"); h.type("player","Aster Moon")
+    h.click("Add entry")
+    assert(not r.people["Aster Moon"] and g.message:find("100,000"))
+    h.click("Clear"); h.click("Use points"); h.type("donated","22"); h.type("player","Aster Moon")
+    h.click("Add entry")
+    assert(g.balance(r,"Aster Moon")==22)
+    h.click("View players"); h.click("Correct totals")
+    h.type("donated","16"); h.click("Save correction")
+    assert(g.balance(r,"Aster Moon")==16)
+    assert(g.entryAmount(r,{donated="120"})==120)
+    for _,name in ipairs({"Bee Hill","Cove Vale","Deer Leap","Eve Lynn","Faye Green"}) do
+        assert(g.post(r,name,10,0))
+    end
+    h.click("Entries")
+    assert(visibleText(h,"Eve Lynn") and not visibleText(h,"Faye Green"))
+    h.click(">"); assert(visibleText(h,"Faye Green"))
+    print("PASS manual tier counts, points, history, undo, overflow, help return and five-player ledger")
+end
+
+do
+    local h,v=client("Green Stone"),client("Blue Stone")
+    local g=h.G
+    h.open("new"); h.click("Crafting reagents"); h.click("Create draft")
+    local r=g.board()
+    assert(g.bundle(r,1,"Hats",1,"Hats"))
+    h.click("Prizes"); confirmAction(h,"Start raffle")
+    h.click("More"); h.click("Host & assistant")
+    h.type("assistant",v.G.me); confirmAction(h,"Assign assistant")
+    deliver(h,v)
+    v.open("list"); v.click("View"); v.click("More"); v.click("Record an entry")
+    v.type("donor","Silver Cloud"); v.type("tier1","4"); v.type("tier2","5")
+    v.type("tier3","2"); v.type("tier4","1"); v.type("extra","2")
+    assert(visibleText(v,"34 tickets before bonuses. Count Scarce items only once."))
+    confirmAction(v,"Add entry")
+    deliver(v,h)
+    local player=r.people["Silver Cloud"]
+    assert(player and player.donated==34 and player.extra==2 and g.balance(r,"Silver Cloud")==36)
+    print("PASS assistant tier counts submit weighted units and separate bonuses to the host")
+end
+
+-- Simulate the saved format of the 0.4.2 decoder. Its log starts with
+-- the policy marker and it does not store a separate reagent flag.
+do
+    local h=client("Willow Stone")
+    h.open("new"); h.click("Crafting reagents"); h.click("Create draft")
+    local g=h.G
+    local r=g.board()
+    assert(g.bundle(r,1,"Gift",1,"Bundle"))
+    h.click("Prizes"); confirmAction(h,"Start raffle")
+    local old=client("Aster Moon")
+    deliver(h,old)
+    local key=g.key(r)
+    local board=assert(old.G.db.boards[key])
+    local marker="Guild crafting reagents per item - White 1, Green 2, Blue 5, Scarce 10"
+    local first=board.history[1]
+    board.reagents=nil
+    table.insert(board.history,1,marker)
+    local peer=client("Aster Moon",old.env.GuildRafflesDB)
+    local loaded=peer.G.db.boards[key]
+    assert(loaded.reagents and loaded.history[1]==first and peer.G.pack(loaded)==g.pack(r))
+    assert(not peer.G.restoreReagentPolicy(loaded))
+    local regular={history={marker},unit="Linen cloth",rate=1}
+    assert(not peer.G.restoreReagentPolicy(regular) and not regular.reagents and regular.history[1]==marker)
+    assert(not peer.G.restoreReagentPolicy({unit=g.reagentUnit,rate=1,history={"ordinary audit"}}))
+    assert(g.post(r,peer.G.me,16,0))
+    g.changed(r,"New entry")
+    deliver(h,peer)
+    local current=peer.G.db.boards[key]
+    assert(current.rev==r.rev and current.reagents and peer.G.balance(current,peer.G.me)==16)
+    print("PASS 0.4.2 saved reagent board accepts a newer revision immediately after upgrade")
+end
+
+-- Weighted reagent integration with the real form, roster, scan and snapshots.
+do
+    local donor="Aster Moon"
+    local function fixture(items)
+        local h=mailClient("Willow Stone")
+        local g,e=h.G,h.env
+        h.open("new")
+        h.click("Crafting reagents")
+        h.type("title","Guild supplies")
+        h.click("Create draft")
+        local r=g.board()
+        assert(r.reagents and r.rate==1 and r.unit==g.reagentUnit and r.handIn=="Mail")
+        h.click("Setup")
+        assert(not visibleText(h,"+ Add material") and visibleText(h,"Scarce"))
+        h.click("One win each"); h.click("Save settings")
+        assert(r.unique and r.reagents and r.title=="Guild supplies")
+        local members={donor}
+        e.C_Club.GetClubMembers=function() return {1} end
+        e.C_Club.GetMemberInfo=function(_,i) return {name=members[i]} end
+        local quality={[2589]=1,[774]=2,[7910]=3,[249391]=2,[42]=1,[43]=2}
+        e.C_Item.GetItemInfo=function(id)
+            if not quality[id] then return end
+            return "Item "..id,nil,quality[id],nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,id~=43
+        end
+        local letters={{sender=donor,at=e.GetServerTime()+86400,items=items}}
+        inbox(h,letters)
+        h.click("Entries"); h.click("Mail"); h.click("Turn on mail preview"); h.click("Scan")
+        return h,g,r,letters,members,quality
+    end
+
+    local h,g,r,letters=fixture({{"Linen Cloth",2589,6},{"Gem",774,3},{"Ruby",7910,2},
+        {"Pyrite",249391,1},{"Linen Cloth",2589,4},{"Other",43,10}})
+    assert(#g.aux.mail==4 and g.aux.mail[1].count==10 and g.aux.mail[4].tier=="Scarce")
+    assert(visibleText(h,"36 tickets ready across all pages. Held items and possible duplicates are excluded. Undo reverses only the last row."))
+    confirmAction(h,"Credit all 4")
+    assert(g.balance(r,donor)==36 and r.people[donor].extra==0 and g.message:find("36 tickets"))
+    h.click("Scan"); assert(not visibleText(h,"Credit"))
+    h.click("Check credit"); h.click("View history"); confirmAction(h,"Undo last credit")
+    assert(g.balance(r,donor)==26)
+    h.click("Mail preview"); h.click("Scan"); confirmAction(h,"Credit")
+    assert(g.balance(r,donor)==36)
+    h.click("Setup"); assert(not visibleText(h,"Specific materials"))
+    assert(g.bundle(r,1,"Gift",1,"Bundle"))
+    h.click("Prizes"); confirmAction(h,"Start raffle")
+    assert(r.phase=="open")
+    for i=1,22 do g.audit(r,"Event "..i) end
+    local text=g.pack(r)
+    local copy=assert(g.decode(g.me,text))
+    assert(copy.reagents and copy.handIn=="Mail" and #copy.history==14 and g.balance(copy,donor)==36)
+    assert(g.pack(copy)==text and g.export(r):find("Scarce"))
+    local peer=client(donor)
+    peer.open()
+    local board=assert(peer.G.decode(g.me,text))
+    assert(peer.G.remember(board))
+    peer.G.go(peer.G.key(board))
+    assert(peer.G.page=="Tickets" and peer.G.balance(board,donor)==36)
+    peer.click("More"); peer.click("Rules & rates"); assert(visibleText(peer,"Scarce   /   10 tickets per item"))
+    g.cloneBoard(r,false)
+    assert(g.board().reagents and not next(g.board().people))
+    h.click("Entries"); h.click("Mail"); h.click("Scan")
+    assert(g.aux.mail[1].review and not visibleText(h,"Credit"))
+    print("PASS weighted guild mail, mixed stacks, Scarce priority, undo, player sync and copied raffle review")
+
+    h,g,r,letters=fixture({{"Unlisted",42,3},{"Uncached",99999,8}})
+    assert(g.aux.mail[1].review and g.aux.mail[2].blocked and not visibleText(h,"Credit"))
+    h.click("Why held?"); assert(not visibleText(h,"Credit reviewed item"))
+    h.click("Back to scan"); h.click("Review")
+    assert(not visibleText(h,"Credit reviewed item"))
+    h.click("Green / Journeyman  2")
+    h.click("Credit reviewed item")
+    assert(g.message:find("Credit 6 tickets to Aster Moon"))
+    h.click("Confirm")
+    assert(g.balance(r,donor)==6)
+    h.click("Scan"); assert(not visibleText(h,"Credit"))
+    print("PASS unresolved items stay on hold and unlisted materials require explicit rate review")
+
+    local members,quality
+    h,g,r,letters,members,quality=fixture({{"Ore",2589,1}})
+    members[1]="Someone Else"
+    confirmAction(h,"Credit")
+    assert(not g.aux.mail and not next(r.people))
+    h.click("Scan"); assert(g.aux.mail[1].blocked)
+    members[1]=donor
+    h.click("Scan"); quality[2589]=2; confirmAction(h,"Credit")
+    assert(not g.aux.mail and not next(r.people))
+    h.click("Setup"); confirmAction(h,"Specific materials")
+    assert(not r.reagents and r.unit=="Linen cloth")
+    confirmAction(h,"Crafting reagents")
+    assert(r.reagents and r.rate==1 and r.handIn=="Mail")
+    print("PASS roster and quality revalidation at credit and safe entry-type switches")
 end

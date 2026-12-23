@@ -1,4 +1,6 @@
 local _, G = ...
+-- Build flags are independent of saved character preferences. See MAILBOX.md.
+G.features = { mailCredits = false }
 local floor = math.floor
 G.types = { "Pets", "Cosmetics", "Professions", "Other" }
 G.phases = { draft = "Draft", open = "Entries open", locked = "Entries locked", done = "Complete", cancelled = "Cancelled" }
@@ -70,6 +72,16 @@ function G.short(name)
     local character, realm = name:match("^([^-]+)%-(.+)$")
     if realm and realm:lower() == G.realm:lower() then return character end
     return name
+end
+
+-- Weighted mail uses one point per ticket. This keeps the ledger, manual
+-- corrections, transfers and older clients on the same arithmetic.
+G.reagentUnit="Reagent points"
+G.reagentTiers={{"White / Apprentice",1},{"Green / Journeyman",2},{"Blue / Expert",5},{"Scarce",10}}
+G.reagentRates="White 1   /   Green 2   /   Blue 5   /   Scarce 10"
+function G.rateLabel(r)
+    if r.reagents then return "Farmable crafting reagents" end
+    return r.rate.." "..r.unit.." per ticket"
 end
 
 function G.new(title, unit, rate, id)
