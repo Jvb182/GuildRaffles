@@ -1,5 +1,5 @@
 local _, G = ...
-G.version="0.4.3-dev"
+G.version="0.4.3"
 -- Wire compatibility tag. Bump only when Network.lua messages change.
 G.protocol="0.3.0"
 function G.copy(t)

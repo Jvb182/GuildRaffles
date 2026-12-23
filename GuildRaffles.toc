@@ -2,7 +2,7 @@
 ## Title: |cffffcc72Guild|r Raffles
 ## Notes: Host guild raffles, manage tickets, and draw winners in-game. /guildraffles
 ## Author: Jvb182
-## Version: 0.4.3-dev
+## Version: 0.4.3
 ## OptionalDeps: GuildDraw
 ## SavedVariablesPerCharacter: GuildRafflesDB
 ## IconTexture: Interface\AddOns\GuildRaffles\GuildRaffles
