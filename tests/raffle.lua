@@ -4066,3 +4066,121 @@ do
     assert(r.reagents and r.rate==1 and r.handIn=="Mail")
     print("PASS roster and quality revalidation at credit and safe entry-type switches")
 end
+
+-- Test raffles: hosted only on this character. The invariant is that no
+-- addon message ever carries the test board, whatever the host does and
+-- whatever other players ask for, while real boards keep syncing.
+local function sentAbout(m,id)
+    for _,msg in ipairs(m.sent) do
+        if msg.text:find(id,1,true) then return msg.text end
+    end
+    return nil
+end
+do
+    local m,peer=client("Test Host"),client("Peer Watch")
+    m.open("test")
+    assert(visibleText(m,"A test raffle") and visibleText(m,"Test raffle: on"))
+    m.click("Test raffle: on")
+    assert(visibleText(m,"A private draft") and visibleText(m,"Test raffle: off"))
+    m.click("Test raffle: off")
+    m.type("title","Practice Night")
+    m.click("Create draft")
+    local g,r=m.G,m.G.board()
+    assert(r.test and r.phase=="draft")
+    local other=g.identity("Amber Lake")
+    for i=1,3 do assert(g.bundle(r,i,"Gift "..i,1,"Reward")) end
+    assert(g.credit(r,g.me,50,0)); assert(g.credit(r,other,40,0))
+    assert(g.activate(r))
+    for i=1,3 do assert(g.bid(r,other,i,2,i-1)) end
+    g.changed(r)
+    g.go(g.key(r),"Bundles")
+    assert(visibleText(m,"Test raffle"))
+    m.click("Use rest"); m.click("Save tickets")
+    m.click("Sync")
+    -- Another player asks for every board, one board, a past raffle and a sync check.
+    peer.G.discover(); deliver(peer,m)
+    for _,text in ipairs({"Q^"..g.me.."^"..r.id,"H^1","K^"..r.id}) do
+        m.Fire("CHAT_MSG_ADDON",peer.sent[1] and peer.sent[1].prefix or "GuildDraw4","101:"..text,"GUILD",peer.G.me)
+    end
+    m.Advance(10)
+    assert(not sentAbout(m,r.id),"test raffle sent: "..tostring(sentAbout(m,r.id)))
+    m.click("Entries"); m.click("Close entries"); m.click("Confirm")
+    assert(r.phase=="locked")
+    for i=1,3 do
+        g.index=i; g.render()
+        m.click("Draw winner")
+        assert(g.winner(r,i),"no winner for prize "..i)
+    end
+    assert(r.phase=="done" and not m.range,"used a WoW roll")
+    m.Advance(20)
+    assert(not sentAbout(m,r.id) and not sentAbout(m,"Practice Night"))
+    assert(g.db.latestResult~=g.key(r) and not g.db.finals[g.key(r)])
+    assert(#g.owed()==0,"test prizes offered for mailing")
+    g.cloneBoard(r,false)
+    assert(g.board()~=r and g.board().test,"copy of a test raffle is not a test raffle")
+    print("PASS test raffles open, take entries and draw without sending anything")
+end
+
+do
+    -- Randomized: hosted test and real boards side by side, random host
+    -- actions and random requests from a peer. The test board must never
+    -- leave the client; the real board must still reach the peer.
+    local leaks,realSeen,runs=0,0,0
+    for seed=1,150 do
+        math.randomseed(seed)
+        local m,peer=client("Test Host"),client("Peer Watch")
+        local g=m.G
+        local function board(test,title)
+            local r=assert(g.create(title,"Linen cloth",math.random(1,5),nil,test))
+            for i=1,math.random(1,3) do assert(g.bundle(r,i,"Gift "..i,1,"Reward")) end
+            return r
+        end
+        local t,real=board(true,"Quiet Test"),board(false,"Real Raffle")
+        local others={g.identity("Amber Lake"),g.identity("Brook Fern"),g.me}
+        local prefix
+        for step=1,30 do
+            local r=math.random(2)==1 and t or real
+            local roll=math.random(100)
+            if roll<=20 and g.editable(r) then
+                g.post(r,others[math.random(3)],math.random(1,40),math.random(0,2),nil,0)
+                g.changed(r)
+            elseif roll<=30 and r.phase=="draft" and next(r.people) then
+                if g.activate(r) then g.changed(r) end
+            elseif roll<=40 and r.phase=="open" then
+                for _,n in ipairs(others) do
+                    local left=g.balance(r,n)
+                    if left>0 then g.bid(r,n,math.random(#r.bundles),math.random(1,left),nil) end
+                end
+                g.changed(r)
+            elseif roll<=50 and r.phase=="open" then
+                r.phase="locked"; g.changed(r)
+            elseif roll<=60 and r.phase=="locked" then
+                if r.test then
+                    for i=1,#r.bundles do if not r.bundles[i].roll then g.draw(r,i) end end
+                end
+            elseif roll<=75 then
+                peer.G.discover()
+                prefix=prefix or (peer.sent[1] and peer.sent[1].prefix)
+                deliver(peer,m)
+            elseif roll<=90 and prefix then
+                local text=({"Q^"..g.me.."^"..t.id,"H^"..math.random(1,3),"K^"..t.id,"Q"})[math.random(4)]
+                m.Fire("CHAT_MSG_ADDON",prefix,"101:"..text,"GUILD",peer.G.me)
+            else
+                m.Advance(math.random(1,8))
+            end
+            if sentAbout(m,t.id) then
+                leaks=leaks+1
+                print("seed "..seed.." step "..step.." leaked: "..sentAbout(m,t.id):sub(1,80))
+                break
+            end
+            deliver(m,peer)
+        end
+        m.Advance(30); deliver(m,peer)
+        runs=runs+1
+        if peer.G.db.boards[g.me..":"..real.id] then realSeen=realSeen+1 end
+        assert(not peer.G.db.boards[g.me..":"..t.id],"peer received the test raffle")
+    end
+    assert(leaks==0,leaks.." runs leaked the test raffle")
+    assert(realSeen>runs/2,"real raffle reached the peer in only "..realSeen.." of "..runs.." runs")
+    print("PASS "..runs.." randomized sessions never send a test raffle while real raffles still sync ("..realSeen.." reached a peer)")
+end

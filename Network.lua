@@ -233,7 +233,7 @@ function G.discover()
 end
 
 function G.publish(r)
-    if not r or r.host~=G.me or r.phase=="draft" or G.db.boards[G.key(r)]~=r then return end
+    if not r or r.test or r.host~=G.me or r.phase=="draft" or G.db.boards[G.key(r)]~=r then return end
     local key=G.key(r)
     for _,k in ipairs(G.outbox) do if k==key then return end end
     table.insert(G.outbox,key)
@@ -323,6 +323,7 @@ end
 
 function G.checkSync(r)
     if r.host~=G.me or r.phase~="open" then return end
+    if r.test then return G.notice("Test raffle. Nothing is sent to the guild.") end
     local key=G.key(r)
     if GetTime()<(G.nextProbe[key] or 0) then return G.notice("Wait a few seconds before checking again.") end
     if send("K^"..r.id) then
@@ -430,6 +431,7 @@ function G.receive(tag, text, channel, sender)
         local a=fields(text,"^")
         if #a~=6 or a[2]~=G.me then return end
         local r=G.db.boards[G.me..":"..a[3]]
+        if r and r.test then return end
         local i=G.number(a[4],24)
         local b=r and r.bundles[i]
         if b and b.delivered and b.roll==G.number(a[6]) and (b.deliveryRev or 0)==G.number(a[5],99999999)
@@ -445,7 +447,7 @@ function G.receive(tag, text, channel, sender)
         local a=fields(text,"^")
         if #a~=4 or a[2]~=G.me then return end
         local r=G.db.boards[G.me..":"..a[3]]
-        if not r or r.host~=G.me then return end
+        if not r or r.host~=G.me or r.test then return end
         if r.phase=="open" and r.offer==sender and r.rev==G.number(a[4],99999999) then
             r.handoff,r.offer,r.phase=sender,nil,"cancelled"
             G.audit(r,"Transfer accepted by "..sender)
@@ -470,7 +472,7 @@ function G.receive(tag, text, channel, sender)
         if not n or n==0 then return end
         for _,key in ipairs(G.db.order) do
             local b=G.db.boards[key]
-            if b.host==G.me and (b.phase=="done" or b.phase=="cancelled") then
+            if b.host==G.me and not b.test and (b.phase=="done" or b.phase=="cancelled") then
                 n=n-1
                 if n==0 then G.publish(b); break end
             end
@@ -481,7 +483,7 @@ function G.receive(tag, text, channel, sender)
         local a=fields(text,"^")
         if a[2]~=G.me or not a[3] then return end
         local hosted=G.db.boards[G.me..":"..a[3]]
-        if not hosted or not G.host(hosted) or hosted.phase~="open" then return end
+        if not hosted or hosted.test or not G.host(hosted) or hosted.phase~="open" then return end
         local peers=G.peersFor(hosted)
         if a[1]=="A" and #a==8 and hosted.people[sender] and a[5]==G.protocol then
             local revision=G.number(a[4],hosted.rev)

@@ -470,7 +470,7 @@ local function lobby()
         local detailY=roomy and top+25 or y+23
         label(x,titleY,323-x,23,r.title,roomy and 17 or 15,choice==key and gold or white)
         label(324,titleY,105,23,G.status(r),13,G.accepting(r) and mint or muted,"RIGHT")
-        label(x,detailY,279-x,20,(r.demo and "Practice" or G.host(r) and "You" or G.short(r.host)).." • "..G.countLabel(#r.bundles,"prize"),13,muted)
+        label(x,detailY,279-x,20,(r.demo and "Practice" or r.test and "Test" or G.host(r) and "You" or G.short(r.host)).." • "..G.countLabel(#r.bundles,"prize"),13,muted)
         label(280,detailY,149,20,summary(r) or "",12,muted,"RIGHT")
         rect(38,y+height-2,391,1,border,"BORDER")
         button(38,y,391,height-2,"",function()
@@ -482,7 +482,7 @@ local function lobby()
 
     local r=G.db.boards[key]
     local host=G.host(r)
-    label(491,62,170,21,r.demo and "Practice raffle" or "Raffle details",14,gold)
+    label(491,62,170,21,r.demo and "Practice raffle" or r.test and "Test raffle" or "Raffle details",14,gold)
     label(667,62,192,21,G.status(r),14,G.accepting(r) and mint or gold,"RIGHT")
     label(491,88,389,55,r.title,24,white,"LEFT",true)
     rect(491,149,389,1,border,"BORDER")
@@ -618,13 +618,21 @@ local function create()
     end
     rect(491,371,389,1,border,"BORDER")
     G.ui.seal(499,409,63)
-    label(580,398,300,28,"A private draft",18,gold)
-    label(580,433,300,61,"Only you can see a draft. Add prizes before you share it.",14,muted,"LEFT",true)
+    if G.form.test then
+        label(580,398,300,28,"A test raffle",18,gold)
+        label(580,433,300,61,"It stays on this character. Open, credit and draw it without sending anything to the guild.",14,muted,"LEFT",true)
+    else
+        label(580,398,300,28,"A private draft",18,gold)
+        label(580,433,300,61,"Only you can see a draft. Add prizes before you share it.",14,muted,"LEFT",true)
+    end
     rect(38,526,391,1,border,"BORDER")
     rect(491,526,389,1,border,"BORDER")
     button(38,539,121,36,"< Raffles",raffleList,"crumb")
+    button(491,539,190,36,G.form.test and "Test raffle: on" or "Test raffle: off",function()
+        G.form.test=not G.form.test or nil; G.notice(""); G.render()
+    end,G.form.test and "current" or "tab")
     button(697,539,183,36,"Create draft",function()
-        G.create(G.form.title,G.form.unit,G.form.rate,reagents)
+        G.create(G.form.title,G.form.unit,G.form.rate,reagents,G.form.test)
     end,"gold")
 end
 
@@ -823,9 +831,11 @@ local function boardHeader(r)
         if r.host~=G.me and (not G.seen[G.current] or GetTime()-G.seen[G.current]>65) then status="Saved copy" end
         if G.unverified[G.key(r)] then status="Unconfirmed" end
         if r.demo then label(696,actionY+1,104,30,"Practice raffle",13,gold,"RIGHT")
+        elseif r.test then label(696,actionY+1,104,30,"Test raffle",13,gold,"RIGHT")
         else label(699,actionY+1,101,30,status,12,muted,"RIGHT") end
         button(804,actionY,90,32,host and "Sync" or "Refresh",function()
-            if r.host == G.me then G.publish(r); G.notice("Sync updates Guild Raffles users. It does not post in guild chat.")
+            if r.test then G.notice("Test raffle. Nothing is sent to the guild.")
+            elseif r.host == G.me then G.publish(r); G.notice("Sync updates Guild Raffles users. It does not post in guild chat.")
             elseif r.demo then G.notice("Demo raffle. Nothing to refresh, and nothing is sent.")
             else G.notice("Requested the latest board from the host."); G.refreshBoard(r) end
         end)
