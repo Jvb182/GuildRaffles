@@ -42,6 +42,7 @@ end
 
 function G.handInText(r)
     if r.demo then return "Practice only • Do not send items" end
+    if r.test then return "Test raffle • Nothing is sent to the guild" end
     if r.handIn=="Mail" then return "Mail materials to the host" end
     if r.handIn=="Trade" then return "Trade materials to the host" end
     if r.handIn=="Either" then return "Mail or trade materials to the host" end
@@ -435,7 +436,7 @@ function G.cloneBoard(r,takeover)
         if prior then return G.go(G.key(prior),"Organize") end
         if G.db.openedTransfers and G.db.openedTransfers[key] then return G.notice("This transfer was already opened.") end
     end
-    local new=G.create(r.title,r.unit,r.rate,r.reagents)
+    local new=G.create(r.title,r.unit,r.rate,r.reagents,r.test)
     if not new then return end
     if takeover then G.page="Organize" end
     new.rules,new.unique,new.handIn=G.copy(r.rules),r.unique,r.handIn

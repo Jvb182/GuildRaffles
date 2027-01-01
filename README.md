@@ -18,6 +18,8 @@ New to Guild Raffles? Choose the **Help** bookmark on the list or inside a raffl
 
 Want to see the player side first? `/guildraffles demo` adds three practice raffles from made up hosts on your character only. You can place tickets, browse results and confirm a prize without sending anything. `/guildraffles demo clear` removes them.
 
+Want to try hosting first? `/guildraffles test` opens **New raffle** with **Test raffle: on**, or turn it on there yourself. A test raffle stays on your character: nothing about it is sent to the guild, it never appears for other players, and draws roll inside the addon instead of with a WoW roll in chat. Credit made-up players in **Entries**, place their tickets from **View players** with **Place tickets**, then close entries and draw. Test raffles are marked **Test** in the list. They have no assistant or hosting transfer, never appear in the prizes-to-send mail panel, and a copy of a test raffle is also a test raffle.
+
 Select a raffle on the left page to preview the host, prizes and your ticket balance on the right. Choose **View** to open it, **Resume draft** to continue setup, or **Results** in the Past list. Practice raffles are labeled in the list. **Clear search** keeps the current tab selected. Use the bookmarks down the left edge to switch pages. **More** opens tools for your role, including the rules, history and reports. Long tables and reports use the full sheet.
 
 Drag the book by its header to move the window. Drag the dotted bottom-right corner to resize it. Guild Raffles remembers the size for each character. Right-click the dots to restore the default size and center the window.

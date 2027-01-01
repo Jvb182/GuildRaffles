@@ -512,7 +512,7 @@ local function tools(r)
             end
             if G.editable(r) then
                 if G.features.mailCredits then add("Mail","Import mail","Review attachments without collecting mail.") end
-                if r.phase=="open" then add("Team","Host & assistant","Assign help or transfer hosting.") end
+                if r.phase=="open" and not r.test then add("Team","Host & assistant","Assign help or transfer hosting.") end
             end
             add("Copy","Copy raffle","Reuse prizes and rates in a new draft.")
             if r.phase=="draft" then
@@ -1004,7 +1004,8 @@ local function announce(r)
     end
     if #messages==0 then return note(46,260,393,62,"No winners to announce.") end
     local offset=page("chatLines",#messages,1,743,252)
-    local msg=G.clean(messages[offset+1])
+    -- A test raffle's draft is marked in case it is pasted by mistake.
+    local msg=G.clean((r.test and "[TEST] " or "")..messages[offset+1])
     line(46,250,390,"Guild chat draft   •   Message "..(offset+1).." of "..#messages,gold)
     rect(46,286,390,1,theme.border)
     label(46,300,390,203,msg,16,white,"LEFT",true)
@@ -1013,7 +1014,8 @@ local function announce(r)
     local ed=input(488,307,380,"chatLine",msg,255)
     btn(488,358,196,"Select message",function() ed:SetText(msg); ed:SetFocus(); ed:HighlightText() end,"gold")
     note(488,400,380,66,"Press Ctrl+C, open guild chat with /g and paste with Ctrl+V. Review the text before pressing Enter.")
-    note(488,472,380,76,"Guild Raffles syncs the board with addon users. It never posts these messages in chat."..(#messages>1 and " Repeat for each page." or ""))
+    note(488,472,380,76,r.test and "Test raffle. Nobody in the guild can see it, so don't paste this into guild chat." or
+        "Guild Raffles syncs the board with addon users. It never posts these messages in chat."..(#messages>1 and " Repeat for each page." or ""))
 end
 
 local function results(r)

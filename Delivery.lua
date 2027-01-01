@@ -39,7 +39,7 @@ function G.owed()
     if not G.db or not G.db.boards then return list end
     for _,key in ipairs(G.db.order or {}) do
         local r=G.db.boards[key]
-        if r and r.host==G.me and not r.demo and (r.phase=="done" or r.phase=="locked") then
+        if r and r.host==G.me and not r.demo and not r.test and (r.phase=="done" or r.phase=="locked") then
             for i,b in ipairs(r.bundles) do
                 local winner=b.roll and G.winner(r,i)
                 if winner and not b.delivered and not b.received then

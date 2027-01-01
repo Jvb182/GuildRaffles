@@ -220,7 +220,10 @@ function G.changed(r, info)
         G.confirm = nil
         G.notice("The raffle changed. Review the new totals before confirming.")
     end
-    if G.host(r) and (r.phase=="done" or r.phase=="cancelled") then
+    if r.test then
+        -- No guild copy to wait for: the locked ledger is final locally.
+        if r.phase=="locked" then G.sharedLock[r]=true end
+    elseif G.host(r) and (r.phase=="done" or r.phase=="cancelled") then
         local key=G.key(r)
         G.db.finals[key]=true
         G.db.latestResult=key
@@ -233,7 +236,7 @@ function G.changed(r, info)
     if G.current == G.key(r) or not G.current then G.render() end
 end
 
-function G.create(title, unit, rate, reagents)
+function G.create(title, unit, rate, reagents, test)
     if not G.guild() then return G.notice(G.guildUnavailable()) end
     if #G.db.order>=30 then
         local drafts=0
@@ -248,6 +251,8 @@ function G.create(title, unit, rate, reagents)
     local r, err = G.new(title, unit, rate, id)
     if not r then return G.notice(err) end
     if reagents then r.reagents,r.handIn=true,"Mail" end
+    -- A test raffle stays on this character. Nothing about it is sent.
+    if test then r.test=true end
     G.activeOnly,G.pastOnly=nil,nil
     if not G.remember(r) then return end
     G.go(G.key(r), "PrizeSetup")
@@ -340,6 +345,8 @@ function G.draw(r, index)
     if not G.guild() or G.db.boards[G.key(r)] ~= r then return G.notice("Reconnect to your guild first.") end
     if not G.sharedLock[r] then return G.notice("Sharing the locked ledger. Try the draw again after sync.") end
     if total == 1 then return G.applyRoll(r, index, 1) end
+    -- A WoW roll shows in chat nearby. Test raffles roll locally instead.
+    if r.test then return G.applyRoll(r, index, math.random(total)) end
     -- A delayed system roll only identifies the roller and range.
     for board,miss in pairs(G.missedRolls) do
         if board~=r and miss.total==total then
@@ -401,6 +408,7 @@ local function command(input)
     G.show()
     if cmd=="settings" or cmd=="help" then G.go(nil,cmd=="settings" and "Settings" or "Guide")
     elseif cmd == "new" then G.go(nil, "Create")
+    elseif cmd == "test" then G.go(nil, "Create"); G.form.test=true; G.render()
     elseif cmd == "list" then G.go(nil)
     elseif cmd == "demo" then G.addDemo(); G.go(nil,"Bundles")
     elseif cmd == "demo clear" then
